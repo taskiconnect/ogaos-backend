@@ -130,6 +130,12 @@ func (c *Config) IsProduction() bool {
 	return c.Env == "production"
 }
 
+// HasRedis reports whether Redis is configured. Use this to guard
+// any code path that depends on a Redis connection.
+func (c *Config) HasRedis() bool {
+	return c.UpstashRedisURL != ""
+}
+
 func validate(cfg *Config) {
 	if cfg.DBURL == "" {
 		log.Fatal("DATABASE_URL is required")
@@ -149,8 +155,12 @@ func validate(cfg *Config) {
 	if cfg.AdminJWTSecret == cfg.JWTSecret {
 		log.Fatal("ADMIN_JWT_SECRET must differ from JWT_SECRET")
 	}
+
+	// Redis is optional for now — features that depend on it should
+	// check cfg.HasRedis() before using it. Re-enable as a hard
+	// requirement (log.Fatal) once Redis is back in the stack.
 	if cfg.UpstashRedisURL == "" {
-		log.Fatal("UPSTASH_REDIS_URL is required")
+		log.Println("WARNING: UPSTASH_REDIS_URL not set — Redis is disabled, related features will not work")
 	}
 
 	if cfg.ResendAPIKey == "" {

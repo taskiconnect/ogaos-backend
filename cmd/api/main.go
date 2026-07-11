@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	goredis "github.com/redis/go-redis/v9"
 
 	handlerAdminAuth "ogaos-backend/internal/api/handlers/admin_auth"
 	handlerAuth "ogaos-backend/internal/api/handlers/auth"
@@ -77,17 +78,28 @@ func main() {
 	db.InitDB()
 	logger.Info("database connected")
 
-	redisClient, err := pkgRedis.NewClient(cfg.UpstashRedisURL)
-	if err != nil {
-		logger.Error("failed to create redis client", "error", err)
-		os.Exit(1)
-	}
+	// Redis is optional. If UPSTASH_REDIS_URL isn't set, redisClient stays
+	// nil and any rate limiter built on top of it fails open (see
+	// internal/pkg/redis/rate_limiter.go). Re-enable as a hard requirement
+	// once Redis is back in the stack.
+	var redisClient *goredis.Client
 
-	if err := pkgRedis.Ping(context.Background(), redisClient); err != nil {
-		logger.Error("failed to connect to redis", "error", err)
-		os.Exit(1)
+	if cfg.HasRedis() {
+		var err error
+		redisClient, err = pkgRedis.NewClient(cfg.UpstashRedisURL)
+		if err != nil {
+			logger.Error("failed to create redis client", "error", err)
+			os.Exit(1)
+		}
+
+		if err := pkgRedis.Ping(context.Background(), redisClient); err != nil {
+			logger.Error("failed to connect to redis", "error", err)
+			os.Exit(1)
+		}
+		logger.Info("redis connected")
+	} else {
+		logger.Warn("redis disabled — UPSTASH_REDIS_URL not set, rate limiting will fail open")
 	}
-	logger.Info("redis connected")
 
 	ikClient := pkgImageKit.NewClient(
 		cfg.ImageKitPublicKey,

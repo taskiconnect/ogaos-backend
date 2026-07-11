@@ -34,8 +34,13 @@ type Attachment struct {
 }
 
 func send(to, subject, html string, attachments ...Attachment) error {
+	// TEMPORARY DEBUG LINE — remove once we confirm this function is reached
+	// and that logs are actually visible in `fly logs`.
+	fmt.Println("🚨 SEND FUNCTION CALLED FOR:", to)
+
 	apiKey := os.Getenv("RESEND_API_KEY")
 	if apiKey == "" {
+		fmt.Println("🚨 RESEND_API_KEY is not set — email not sent")
 		log.Println("[EMAIL] RESEND_API_KEY is not set — email not sent")
 		return nil
 	}
@@ -73,11 +78,13 @@ func send(to, subject, html string, attachments ...Attachment) error {
 
 	body, err := json.Marshal(payload)
 	if err != nil {
+		fmt.Println("🚨 marshal error:", err)
 		return fmt.Errorf("failed to marshal email payload: %w", err)
 	}
 
 	req, err := http.NewRequest("POST", resendAPI, bytes.NewBuffer(body))
 	if err != nil {
+		fmt.Println("🚨 request creation error:", err)
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
@@ -86,9 +93,12 @@ func send(to, subject, html string, attachments ...Attachment) error {
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		fmt.Println("🚨 http request error:", err)
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 	defer resp.Body.Close()
+
+	fmt.Println("🚨 Resend responded with status:", resp.StatusCode)
 
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("resend API error: status %d", resp.StatusCode)

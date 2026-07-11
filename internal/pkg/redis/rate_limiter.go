@@ -26,7 +26,21 @@ func NewRateLimiter(client *goredis.Client) *RateLimiter {
 
 // Allow uses a fixed-window counter.
 // This is simple, predictable, and easy to scale horizontally.
+//
+// If the RateLimiter was constructed with a nil client (i.e. Redis is
+// disabled), Allow fails open: it always allows the request rather than
+// panicking. Remove this guard once Redis is required again.
 func (r *RateLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (*RateLimitResult, error) {
+	if r.client == nil {
+		return &RateLimitResult{
+			Allowed:    true,
+			Limit:      limit,
+			Remaining:  limit,
+			RetryAfter: 0,
+			ResetAfter: int(window.Seconds()),
+		}, nil
+	}
+
 	if limit <= 0 {
 		return nil, fmt.Errorf("limit must be greater than zero")
 	}
