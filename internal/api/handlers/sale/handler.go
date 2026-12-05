@@ -2,6 +2,7 @@ package sale
 
 import (
 	"log/slog"
+	"ogaos-backend/internal/pkg/requestdb"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -34,7 +35,7 @@ func (h *Handler) Create(c *gin.Context) {
 
 	idempotencyKey := c.GetHeader("X-Idempotency-Key")
 
-	sale, err := h.service.Create(
+	sale, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(
 		shared.MustBusinessID(c),
 		shared.MustUserID(c),
 		req,
@@ -53,7 +54,7 @@ func (h *Handler) List(c *gin.Context) {
 	limit := queryInt(c, "limit", 20)
 	page := queryInt(c, "page", 1)
 
-	sales, total, err := h.service.List(shared.MustBusinessID(c), svcSale.ListFilter{
+	sales, total, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).List(shared.MustBusinessID(c), svcSale.ListFilter{
 		StoreID:    shared.QueryUUID(c, "store_id"),
 		CustomerID: shared.QueryUUID(c, "customer_id"),
 		Status:     c.Query("status"),
@@ -85,7 +86,7 @@ func (h *Handler) Get(c *gin.Context) {
 		return
 	}
 
-	sale, err := h.service.Get(shared.MustBusinessID(c), id)
+	sale, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		apperr.Respond(c, h.log, err)
 		return
@@ -101,7 +102,7 @@ func (h *Handler) GenerateReceipt(c *gin.Context) {
 		return
 	}
 
-	sale, err := h.service.GenerateReceipt(shared.MustBusinessID(c), id)
+	sale, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).GenerateReceipt(shared.MustBusinessID(c), id)
 	if err != nil {
 		apperr.Respond(c, h.log, err)
 		return
@@ -123,7 +124,7 @@ func (h *Handler) RecordPayment(c *gin.Context) {
 		return
 	}
 
-	sale, err := h.service.RecordPayment(shared.MustBusinessID(c), id, shared.MustUserID(c), req)
+	sale, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).RecordPayment(shared.MustBusinessID(c), id, shared.MustUserID(c), req)
 	if err != nil {
 		apperr.Respond(c, h.log, err)
 		return
@@ -142,7 +143,7 @@ func (h *Handler) Cancel(c *gin.Context) {
 	var req svcSale.CancelRequest
 	_ = c.ShouldBindJSON(&req)
 
-	sale, err := h.service.Cancel(shared.MustBusinessID(c), id, shared.MustUserID(c), req)
+	sale, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Cancel(shared.MustBusinessID(c), id, shared.MustUserID(c), req)
 	if err != nil {
 		apperr.Respond(c, h.log, err)
 		return

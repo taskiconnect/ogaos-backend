@@ -445,3 +445,5 @@ func (s *Service) Redeem(
 
 	return nil
 }
+
+func (s *Service) WithDB(db *gorm.DB) *Service { copy := *s; copy.db = db; return &copy }

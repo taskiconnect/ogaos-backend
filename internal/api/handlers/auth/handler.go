@@ -2,8 +2,10 @@
 package auth
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -69,6 +71,69 @@ func (h *Handler) ResendVerification(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "if that email is registered and unverified, a new link has been sent",
+	})
+}
+
+// ForgotPassword — always returns 200 (no email enumeration)
+func (h *Handler) ForgotPassword(c *gin.Context) {
+	var req struct {
+		Email string `json:"email" binding:"required,email"`
+	}
+	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "a valid email address is required"})
+		return
+	}
+	if err := h.service.ForgotPassword(req.Email); err != nil {
+		// Log, but never reveal to the caller — the response must be identical either way.
+		h.log.Error("forgot password failed", "error", err)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "if that email is registered, a password reset link has been sent",
+	})
+}
+
+// ResetPassword — POST /auth/reset-password  (single-use token + new password in JSON body)
+func (h *Handler) ResetPassword(c *gin.Context) {
+	var req struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid request body"})
+		return
+	}
+	if strings.TrimSpace(req.Token) == "" {
+		respondInvalidResetToken(c)
+		return
+	}
+	// bcrypt-style hashers cap input at 72 bytes, so enforce bytes, not characters.
+	// NOTE: keep this wording free of the words "token", "expired" and "link":
+	// the frontend uses those to detect a dead reset link.
+	if len(req.Password) < 8 || len(req.Password) > 72 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "password must be between 8 and 72 characters"})
+		return
+	}
+
+	if err := h.service.ResetPassword(req.Token, req.Password); err != nil {
+		if errors.Is(err, svc.ErrResetTokenInvalid) {
+			respondInvalidResetToken(c)
+			return
+		}
+		apperr.Respond(c, h.log, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "password updated — you can now log in",
+	})
+}
+
+func respondInvalidResetToken(c *gin.Context) {
+	c.JSON(http.StatusBadRequest, gin.H{
+		"success": false,
+		"code":    "invalid_token",
+		"message": "this reset link is invalid or has expired",
 	})
 }
 

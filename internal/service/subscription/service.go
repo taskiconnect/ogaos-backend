@@ -19,7 +19,11 @@ type Service struct {
 	couponService *coupon.Service
 }
 
-func NewService(db *gorm.DB, frontendURL string, couponSvc *coupon.Service) *Service {
+func NewService(
+	db *gorm.DB,
+	frontendURL string,
+	couponSvc *coupon.Service,
+) *Service {
 	return &Service{
 		db:            db,
 		frontendURL:   frontendURL,
@@ -27,74 +31,129 @@ func NewService(db *gorm.DB, frontendURL string, couponSvc *coupon.Service) *Ser
 	}
 }
 
-// getPlanPrice returns monthly price in kobo
+// getPlanPrice returns the monthly price in kobo.
 func getPlanPrice(plan string) int64 {
 	switch plan {
 	case models.PlanGrowth:
-		return 185000 // ₦1,850
+		return models.PriceGrowthMonthly
 	case models.PlanPro:
-		return 450000 // ₦4,500
+		return models.PricePropMonthly
 	default:
 		return 0
 	}
 }
 
-// FindPendingByReference looks up a PendingSubscription by its payment reference.
-// Exposed so webhook handlers can verify pending records without accessing db directly.
-func (s *Service) FindPendingByReference(reference string) (*models.PendingSubscription, error) {
+// FindPendingByReference finds a pending subscription by payment reference.
+func (s *Service) FindPendingByReference(
+	reference string,
+) (*models.PendingSubscription, error) {
 	var pending models.PendingSubscription
-	if err := s.db.Where("reference = ?", reference).First(&pending).Error; err != nil {
+
+	if err := s.db.
+		Where("reference = ?", reference).
+		First(&pending).Error; err != nil {
 		return nil, err
 	}
+
 	return &pending, nil
 }
 
-func (s *Service) InitiatePayment(businessID uuid.UUID, plan string, periodMonths int, couponCode *string, customAmount *int64) (map[string]interface{}, error) {
-	if plan != models.PlanGrowth && plan != models.PlanPro && plan != models.PlanCustom {
-		return nil, errors.New("invalid plan: only growth, pro and custom are supported")
-	}
-	if periodMonths < 1 || periodMonths > 12 {
-		return nil, errors.New("period_months must be between 1 and 12")
+// InitiatePayment prepares a subscription payment.
+//
+// customAmount remains in the signature for compatibility with existing callers.
+// Custom plans require a quote and cannot be purchased through this method.
+func (s *Service) InitiatePayment(
+	businessID uuid.UUID,
+	plan string,
+	periodMonths int,
+	couponCode *string,
+	customAmount *int64,
+) (map[string]interface{}, error) {
+	if plan != models.PlanGrowth &&
+		plan != models.PlanPro &&
+		plan != models.PlanCustom {
+		return nil, errors.New(
+			"invalid plan: only growth, pro and custom are supported",
+		)
 	}
 
-	var basePrice, finalAmount int64
-	var couponData map[string]interface{}
+	if periodMonths < 1 || periodMonths > 12 {
+		return nil, errors.New(
+			"period_months must be between 1 and 12",
+		)
+	}
 
 	if plan == models.PlanCustom {
-		if customAmount == nil || *customAmount <= 0 {
-			return nil, errors.New("custom_amount is required for custom plan")
-		}
-		basePrice = *customAmount
-		finalAmount = basePrice
-	} else {
-		basePrice = getPlanPrice(plan) * int64(periodMonths)
-		finalAmount = basePrice
-
-		if couponCode != nil && *couponCode != "" {
-			var err error
-			couponData, err = s.couponService.ValidateForPlan(*couponCode, plan, basePrice)
-			if err != nil {
-				return nil, err
-			}
-			finalAmount = couponData["final_amount"].(int64)
-		}
+		return nil, errors.New(
+			"Contact support for a custom plan quote",
+		)
 	}
 
-	reference := fmt.Sprintf("sub_%s_%d_%s", businessID.String()[:8], time.Now().UnixNano()/1e6, uuid.NewString()[:8])
+	basePrice := getPlanPrice(plan) * int64(periodMonths)
+	finalAmount := basePrice
 
-	// 100% discount case (only for non-custom plans)
-	if finalAmount == 0 && plan != models.PlanCustom {
-		sub, err := s.Activate(businessID, plan, reference, periodMonths)
+	var couponData map[string]interface{}
+
+	if couponCode != nil && *couponCode != "" {
+		var err error
+
+		couponData, err = s.couponService.ValidateForPlan(
+			*couponCode,
+			plan,
+			basePrice,
+		)
 		if err != nil {
 			return nil, err
 		}
+
+		finalAmount = couponData["final_amount"].(int64)
+	}
+
+	reference := fmt.Sprintf(
+		"sub_%s_%d_%s",
+		businessID.String()[:8],
+		time.Now().UnixNano()/1e6,
+		uuid.NewString()[:8],
+	)
+
+	// A full discount activates the subscription without a gateway payment.
+	if finalAmount == 0 {
+		sub, err := s.Activate(
+			businessID,
+			plan,
+			reference,
+			periodMonths,
+		)
+		if err != nil {
+			return nil, err
+		}
+
 		if couponCode != nil && *couponCode != "" {
 			var c models.Coupon
-			if err := s.db.Where("code = ?", *couponCode).First(&c).Error; err == nil {
+
+			if err := s.db.
+				Where("code = ?", *couponCode).
+				First(&c).Error; err == nil {
 				discount := basePrice - finalAmount
-				_ = s.couponService.Redeem(c.ID, businessID, sub.ID, plan, basePrice, discount, finalAmount, reference, "coupon_100", "", "")
+
+				if err := s.couponService.Redeem(
+					c.ID,
+					businessID,
+					sub.ID,
+					plan,
+					basePrice,
+					discount,
+					finalAmount,
+					reference,
+					"coupon_100",
+					"",
+					"",
+				); err != nil {
+					return nil, err
+				}
 			}
 		}
+
 		return map[string]interface{}{
 			"reference":     reference,
 			"amount":        0,
@@ -102,12 +161,11 @@ func (s *Service) InitiatePayment(businessID uuid.UUID, plan string, periodMonth
 			"period_months": periodMonths,
 			"coupon":        couponData,
 			"activated":     true,
-			"message":       "Subscription activated successfully with 100% discount",
+			"message": "Subscription activated successfully " +
+				"with 100% discount",
 		}, nil
 	}
 
-	// Normal or custom payment
-	tx := s.db.Begin()
 	pending := models.PendingSubscription{
 		BusinessID:     businessID,
 		Reference:      reference,
@@ -120,12 +178,16 @@ func (s *Service) InitiatePayment(businessID uuid.UUID, plan string, periodMonth
 		ExpiresAt:      time.Now().Add(45 * time.Minute),
 	}
 
-	if err := tx.Create(&pending).Error; err != nil {
-		tx.Rollback()
-		return nil, fmt.Errorf("failed to create pending subscription: %w", err)
-	}
-	if err := tx.Commit().Error; err != nil {
-		return nil, err
+	// Use the supplied database handle. During an idempotent request, this
+	// is already the transaction owned by the middleware. Starting another
+	// transaction with Begin() here causes "invalid transaction".
+	//
+	// The middleware owns commit and rollback for that request.
+	if err := s.db.Create(&pending).Error; err != nil {
+		return nil, fmt.Errorf(
+			"failed to create pending subscription: %w",
+			err,
+		)
 	}
 
 	return map[string]interface{}{
@@ -138,105 +200,159 @@ func (s *Service) InitiatePayment(businessID uuid.UUID, plan string, periodMonth
 	}, nil
 }
 
-func (s *Service) ActivateFromSuccessfulPayment(reference string) (*models.Subscription, error) {
-	var pending models.PendingSubscription
-	err := s.db.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("reference = ? AND status = ?", reference, "pending").
-		First(&pending).Error
+// ActivateFromSuccessfulPayment activates a subscription after verified payment.
+func (s *Service) ActivateFromSuccessfulPayment(
+	reference string,
+) (*models.Subscription, error) {
+	var result *models.Subscription
 
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var pending models.PendingSubscription
+
+		if err := tx.
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("reference = ?", reference).
+			First(&pending).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Exec(
+			"SELECT id FROM businesses WHERE id = ? FOR UPDATE",
+			pending.BusinessID,
+		).Error; err != nil {
+			return err
+		}
+
+		if pending.Status == "completed" {
 			var sub models.Subscription
-			if err := s.db.Where("paystack_subscription_code = ?", reference).First(&sub).Error; err == nil {
-				return &sub, nil
+
+			err := tx.
+				Where("business_id = ?", pending.BusinessID).
+				First(&sub).Error
+
+			result = &sub
+			return err
+		}
+
+		serviceCopy := *s
+		serviceCopy.db = tx
+
+		sub, err := serviceCopy.Activate(
+			pending.BusinessID,
+			pending.Plan,
+			reference,
+			pending.PeriodMonths,
+		)
+		if err != nil {
+			return err
+		}
+
+		if err := tx.
+			Model(&pending).
+			Update("status", "completed").Error; err != nil {
+			return err
+		}
+
+		if pending.CouponCode != nil && *pending.CouponCode != "" {
+			var c models.Coupon
+
+			if err := tx.
+				Where("code = ?", *pending.CouponCode).
+				First(&c).Error; err != nil {
+				return err
 			}
-			return nil, errors.New("payment reference not found or already processed")
+
+			if err := s.couponService.WithDB(tx).Redeem(
+				c.ID,
+				pending.BusinessID,
+				sub.ID,
+				pending.Plan,
+				pending.OriginalAmount,
+				pending.OriginalAmount-pending.FinalAmount,
+				pending.FinalAmount,
+				reference,
+				"paystack",
+				"",
+				"",
+			); err != nil {
+				return err
+			}
 		}
-		return nil, err
-	}
 
-	if time.Now().After(pending.ExpiresAt) {
-		s.db.Model(&pending).Update("status", "expired")
-		return nil, errors.New("payment session has expired")
-	}
+		result = sub
+		return nil
+	})
 
-	tx := s.db.Begin()
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
-	sub, err := s.Activate(pending.BusinessID, pending.Plan, reference, pending.PeriodMonths)
-	if err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
-	if err := tx.Model(&pending).Update("status", "completed").Error; err != nil {
-		tx.Rollback()
-		return nil, err
-	}
-
-	// Record coupon redemption if used
-	if pending.CouponCode != nil && *pending.CouponCode != "" {
-		var c models.Coupon
-		if err := s.db.Where("code = ?", *pending.CouponCode).First(&c).Error; err == nil {
-			discount := pending.OriginalAmount - pending.FinalAmount
-			_ = s.couponService.Redeem(
-				c.ID, pending.BusinessID, sub.ID, pending.Plan,
-				pending.OriginalAmount, discount, pending.FinalAmount,
-				reference, "paystack", "", "",
-			)
-		}
-	}
-
-	if err := tx.Commit().Error; err != nil {
-		return nil, err
-	}
-	return sub, nil
+	return result, err
 }
 
 func (s *Service) MarkPaymentFailed(reference string) error {
-	return s.db.Model(&models.PendingSubscription{}).
-		Where("reference = ? AND status = ?", reference, "pending").
+	return s.db.
+		Model(&models.PendingSubscription{}).
+		Where(
+			"reference = ? AND status = ?",
+			reference,
+			"pending",
+		).
 		Update("status", "failed").Error
 }
 
 func (s *Service) CleanupOldPending() error {
-	return s.db.Where("status = ? AND expires_at < ?", "pending", time.Now().Add(-24*time.Hour)).
+	return s.db.
+		Where(
+			"status = ? AND expires_at < ?",
+			"pending",
+			time.Now().Add(-24*time.Hour),
+		).
 		Delete(&models.PendingSubscription{}).Error
 }
 
-// ─────────────────────────────────────────────────────────
-// ORIGINAL METHODS (kept unchanged)
-// ─────────────────────────────────────────────────────────
-
-func (s *Service) Get(businessID uuid.UUID) (*models.Subscription, error) {
+func (s *Service) Get(
+	businessID uuid.UUID,
+) (*models.Subscription, error) {
 	var sub models.Subscription
-	if err := s.db.Where("business_id = ?", businessID).First(&sub).Error; err != nil {
+
+	if err := s.db.
+		Where("business_id = ?", businessID).
+		First(&sub).Error; err != nil {
 		return nil, errors.New("subscription not found")
 	}
+
 	return &sub, nil
 }
 
-func (s *Service) Activate(businessID uuid.UUID, plan, paystackRef string, periodMonths int) (*models.Subscription, error) {
-	if plan != models.PlanFree && plan != models.PlanGrowth && plan != models.PlanPro && plan != models.PlanCustom {
+func (s *Service) Activate(
+	businessID uuid.UUID,
+	plan string,
+	paystackRef string,
+	periodMonths int,
+) (*models.Subscription, error) {
+	if plan != models.PlanFree &&
+		plan != models.PlanGrowth &&
+		plan != models.PlanPro &&
+		plan != models.PlanCustom {
 		return nil, errors.New("invalid plan")
 	}
 
 	limits := models.PlanLimits[plan]
-	if limits.MaxStaff == 0 { // fallback for custom
+	if limits.MaxStaff == 0 {
 		limits = models.PlanLimits[models.PlanPro]
 	}
 
-	nowT := time.Now()
+	nowT := time.Now().UTC()
 	renewsAt := nowT.AddDate(0, periodMonths, 0)
 
 	var sub models.Subscription
-	err := s.db.Where("business_id = ?", businessID).First(&sub).Error
+
+	err := s.db.
+		Where("business_id = ?", businessID).
+		First(&sub).Error
 
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+
 		sub = models.Subscription{
 			BusinessID:               businessID,
 			Plan:                     plan,
@@ -249,10 +365,21 @@ func (s *Service) Activate(businessID uuid.UUID, plan, paystackRef string, perio
 			MaxCustomers:             limits.MaxCustomers,
 			PaystackSubscriptionCode: &paystackRef,
 		}
+
 		return &sub, s.db.Create(&sub).Error
 	}
 
-	s.db.Model(&sub).Updates(map[string]interface{}{
+	if sub.Plan == plan &&
+		sub.IsActive() &&
+		sub.CurrentPeriodEnd != nil {
+		renewsAt = sub.CurrentPeriodEnd.AddDate(
+			0,
+			periodMonths,
+			0,
+		)
+	}
+
+	err = s.db.Model(&sub).Updates(map[string]interface{}{
 		"plan":                       plan,
 		"status":                     "active",
 		"current_period_start":       &nowT,
@@ -262,17 +389,138 @@ func (s *Service) Activate(businessID uuid.UUID, plan, paystackRef string, perio
 		"max_products":               limits.MaxProducts,
 		"max_customers":              limits.MaxCustomers,
 		"paystack_subscription_code": paystackRef,
-	})
+	}).Error
+	if err != nil {
+		return nil, err
+	}
+
+	return s.Get(businessID)
+}
+
+// AdminComp grants a plan for a fixed number of days without payment.
+func (s *Service) AdminComp(
+	businessID uuid.UUID,
+	plan string,
+	durationDays int,
+) (*models.Subscription, error) {
+	if plan != models.PlanFree &&
+		plan != models.PlanGrowth &&
+		plan != models.PlanPro &&
+		plan != models.PlanCustom {
+		return nil, errors.New("invalid plan")
+	}
+
+	if durationDays <= 0 {
+		return nil, errors.New("duration_days must be positive")
+	}
+
+	limits := models.PlanLimits[plan]
+	nowT := time.Now()
+	periodEnd := nowT.AddDate(0, 0, durationDays)
+
+	ref := fmt.Sprintf(
+		"admin_comp_%d",
+		nowT.UnixNano()/1e6,
+	)
+
+	var sub models.Subscription
+
+	err := s.db.
+		Where("business_id = ?", businessID).
+		First(&sub).Error
+
+	if err != nil {
+		sub = models.Subscription{
+			BusinessID:               businessID,
+			Plan:                     plan,
+			Status:                   "active",
+			CurrentPeriodStart:       &nowT,
+			CurrentPeriodEnd:         &periodEnd,
+			MaxStaff:                 limits.MaxStaff,
+			MaxStores:                limits.MaxStores,
+			MaxProducts:              limits.MaxProducts,
+			MaxCustomers:             limits.MaxCustomers,
+			PaystackSubscriptionCode: &ref,
+		}
+
+		return &sub, s.db.Create(&sub).Error
+	}
+
+	updates := map[string]interface{}{
+		"plan":                       plan,
+		"status":                     "active",
+		"current_period_start":       &nowT,
+		"current_period_end":         &periodEnd,
+		"max_staff":                  limits.MaxStaff,
+		"max_stores":                 limits.MaxStores,
+		"max_products":               limits.MaxProducts,
+		"max_customers":              limits.MaxCustomers,
+		"paystack_subscription_code": ref,
+	}
+
+	if err := s.db.Model(&sub).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+
 	return &sub, nil
 }
 
-func (s *Service) Cancel(businessID uuid.UUID, downgradeNow bool) error {
+// AdminExtend extends from the later of now or the current period end.
+func (s *Service) AdminExtend(
+	businessID uuid.UUID,
+	days int,
+) (*models.Subscription, error) {
+	if days <= 0 {
+		return nil, errors.New("days must be positive")
+	}
+
 	var sub models.Subscription
-	if err := s.db.Where("business_id = ?", businessID).First(&sub).Error; err != nil {
+
+	if err := s.db.
+		Where("business_id = ?", businessID).
+		First(&sub).Error; err != nil {
+		return nil, errors.New("subscription not found")
+	}
+
+	base := time.Now()
+
+	if sub.CurrentPeriodEnd != nil &&
+		sub.CurrentPeriodEnd.After(base) {
+		base = *sub.CurrentPeriodEnd
+	}
+
+	newEnd := base.AddDate(0, 0, days)
+
+	updates := map[string]interface{}{
+		"current_period_end": &newEnd,
+		"status":             "active",
+	}
+
+	if err := s.db.Model(&sub).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+
+	sub.CurrentPeriodEnd = &newEnd
+	sub.Status = "active"
+
+	return &sub, nil
+}
+
+func (s *Service) Cancel(
+	businessID uuid.UUID,
+	downgradeNow bool,
+) error {
+	var sub models.Subscription
+
+	if err := s.db.
+		Where("business_id = ?", businessID).
+		First(&sub).Error; err != nil {
 		return errors.New("subscription not found")
 	}
+
 	if downgradeNow {
 		freeLimits := models.PlanLimits[models.PlanFree]
+
 		return s.db.Model(&sub).Updates(map[string]interface{}{
 			"plan":          models.PlanFree,
 			"status":        "active",
@@ -282,14 +530,34 @@ func (s *Service) Cancel(businessID uuid.UUID, downgradeNow bool) error {
 			"max_customers": freeLimits.MaxCustomers,
 		}).Error
 	}
-	return s.db.Model(&sub).Update("status", "cancelled").Error
+
+	return s.db.
+		Model(&sub).
+		Update("status", "cancelled").Error
 }
 
+// ExpireOverdue is retained for compatibility.
+// Scheduled expiry processing is handled by the platform worker.
 func (s *Service) ExpireOverdue() error {
-	// your original implementation
 	return nil
 }
 
-func (s *Service) SendExpiryReminders() {
-	// your original implementation
+// SendExpiryReminders is retained for compatibility.
+// Scheduled reminders are handled by the platform worker.
+func (s *Service) SendExpiryReminders() {}
+
+func (s *Service) Database() *gorm.DB {
+	return s.db
+}
+
+// WithDB returns a service using the supplied database or transaction handle.
+func (s *Service) WithDB(db *gorm.DB) *Service {
+	serviceCopy := *s
+	serviceCopy.db = db
+
+	if s.couponService != nil {
+		serviceCopy.couponService = s.couponService.WithDB(db)
+	}
+
+	return &serviceCopy
 }

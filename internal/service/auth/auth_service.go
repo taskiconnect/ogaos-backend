@@ -599,6 +599,183 @@ func (s *AuthService) ListStaff(businessID uuid.UUID) ([]StaffMember, error) {
 	return members, nil
 }
 
+// ── Password reset ────────────────────────────────────────────────────────────
+
+const (
+	// PasswordResetTTL must match RESET_LINK_EXPIRY_MINUTES in the frontend's
+	// forgot-password page.
+	PasswordResetTTL = 30 * time.Minute
+
+	// passwordResetCooldown stops a second email being issued while the first is fresh.
+	// The frontend's resend button uses the same 60s.
+	passwordResetCooldown = 60 * time.Second
+)
+
+// ErrResetTokenInvalid covers unknown, expired, already-used and
+// deactivated-account cases alike — callers must not distinguish them.
+var ErrResetTokenInvalid = errors.New("password reset token is invalid or expired")
+
+// pwResetUser is the minimal user projection the reset flow needs.
+type pwResetUser struct {
+	ID        string
+	FirstName string
+	Email     string
+	IsActive  bool
+}
+
+// ForgotPassword issues a reset token and emails it.
+// Returns nil for unknown or inactive accounts — never leaks whether the email exists.
+func (s *AuthService) ForgotPassword(emailAddr string) error {
+	emailAddr = strings.ToLower(strings.TrimSpace(emailAddr))
+
+	var u pwResetUser
+	if err := s.db.Raw(
+		`SELECT id, first_name, email, is_active FROM users WHERE LOWER(email) = ? LIMIT 1`,
+		emailAddr,
+	).Scan(&u).Error; err != nil {
+		return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+	}
+	if u.ID == "" || !u.IsActive {
+		return nil
+	}
+	userID, err := uuid.Parse(u.ID)
+	if err != nil {
+		return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+	}
+
+	// Cooldown: a fresh unused token already exists, so stay silent.
+	var recent int64
+	if err := s.db.Model(&models.PasswordResetToken{}).
+		Where("user_id = ? AND used_at IS NULL AND created_at > ?",
+			userID, time.Now().Add(-passwordResetCooldown)).
+		Count(&recent).Error; err != nil {
+		return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+	}
+	if recent > 0 {
+		return nil
+	}
+
+	rawToken, tokenHash, err := generateVerificationToken()
+	if err != nil {
+		return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+	}
+
+	now := time.Now()
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		// Only the newest link works: invalidate any earlier unused ones.
+		if err := tx.Model(&models.PasswordResetToken{}).
+			Where("user_id = ? AND used_at IS NULL", userID).
+			Update("used_at", now).Error; err != nil {
+			return err
+		}
+		return tx.Create(&models.PasswordResetToken{
+			UserID:    userID,
+			TokenHash: tokenHash,
+			ExpiresAt: now.Add(PasswordResetTTL),
+		}).Error
+	}); err != nil {
+		return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+	}
+
+	// Sent in the background, after commit, so response time does not reveal
+	// whether the account exists.
+	go email.SendPasswordResetEmail(u.Email, u.FirstName, rawToken, s.frontendURL,
+		int(PasswordResetTTL/time.Minute))
+	return nil
+}
+
+// ResetPassword consumes a reset token and sets a new password.
+// On success it revokes every refresh token, so all other sessions are signed out.
+// (Access tokens already issued stay valid until they expire — accessTTL.)
+func (s *AuthService) ResetPassword(rawToken, newPassword string) error {
+	rawToken = strings.TrimSpace(rawToken)
+	if rawToken == "" {
+		return ErrResetTokenInvalid
+	}
+	tokenHash := hashVerificationToken(rawToken)
+
+	hashed, err := crypto.HashPassword(newPassword)
+	if err != nil {
+		return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+	}
+
+	var notifyEmail, notifyName string
+
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+
+		var tok models.PasswordResetToken
+		if err := tx.Where("token_hash = ? AND used_at IS NULL AND expires_at > ?", tokenHash, now).
+			First(&tok).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrResetTokenInvalid
+			}
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+		}
+
+		// Consume atomically: if two requests race, only one sees RowsAffected == 1.
+		res := tx.Model(&models.PasswordResetToken{}).
+			Where("id = ? AND used_at IS NULL", tok.ID).
+			Update("used_at", now)
+		if res.Error != nil {
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, res.Error)
+		}
+		if res.RowsAffected != 1 {
+			return ErrResetTokenInvalid
+		}
+
+		var u pwResetUser
+		if err := tx.Raw(
+			`SELECT id, first_name, email, is_active FROM users WHERE id = ? LIMIT 1`, tok.UserID,
+		).Scan(&u).Error; err != nil {
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+		}
+		if u.ID == "" || !u.IsActive {
+			return ErrResetTokenInvalid
+		}
+
+		if err := tx.Model(&models.User{}).Where("id = ?", tok.UserID).
+			Update("password_hash", hashed).Error; err != nil {
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+		}
+
+		// Following the link proves the person controls this inbox, so an
+		// unverified account becomes verified instead of being stuck at login.
+		if err := tx.Model(&models.User{}).
+			Where("id = ? AND email_verified_at IS NULL", tok.UserID).
+			Updates(map[string]interface{}{
+				"email_verified_at":       now,
+				"verification_token":      nil,
+				"verification_expires_at": nil,
+			}).Error; err != nil {
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+		}
+
+		// Sign out everywhere.
+		if err := tx.Model(&models.RefreshToken{}).
+			Where("user_id = ? AND revoked = false", tok.UserID).
+			UpdateColumn("revoked", true).Error; err != nil {
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+		}
+
+		// Any other outstanding reset links are now dead too.
+		if err := tx.Model(&models.PasswordResetToken{}).
+			Where("user_id = ? AND used_at IS NULL", tok.UserID).
+			Update("used_at", now).Error; err != nil {
+			return apperr.Wrap(apperr.CodeInternal, apperr.ErrInternal.Message, err)
+		}
+
+		notifyEmail, notifyName = u.Email, u.FirstName
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	go email.SendPasswordChangedEmail(notifyEmail, notifyName, s.frontendURL)
+	return nil
+}
+
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 // createRefreshToken stores a hashed token and returns the raw value.

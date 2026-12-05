@@ -17,8 +17,8 @@ const (
 
 // Plan prices in kobo (placeholders — update when decided)
 const (
-	PriceGrowthMonthly = 0 // e.g. 500000 = ₦5,000
-	PricePropMonthly   = 0 // e.g. 1000000 = ₦10,000
+	PriceGrowthMonthly = 185000 // ₦1,850
+	PricePropMonthly   = 450000 // ₦4,500
 )
 
 // Plan limits
@@ -51,55 +51,10 @@ var PlanLimits = map[string]PlanLimit{
 
 // PlanFeatures defines which features each plan unlocks
 var PlanFeatures = map[string][]string{
-	PlanFree: {
-		"sales",
-		"ledger",
-		"customers_basic",
-		"digital_store",
-	},
-	PlanGrowth: {
-		"sales",
-		"ledger",
-		"customers_basic",
-		"digital_store",
-		"debt_tracking",
-		"expense_tracking",
-		"recruitment",
-		"identity_kyc",
-		"public_profile",
-		"staff_management",
-		"stores",
-	},
-	PlanPro: {
-		"sales",
-		"ledger",
-		"customers_basic",
-		"digital_store",
-		"debt_tracking",
-		"expense_tracking",
-		"recruitment",
-		"identity_kyc",
-		"public_profile",
-		"staff_management",
-		"stores",
-		"custom_domain",
-		"priority_support",
-	},
-	PlanCustom: {
-		"sales",
-		"ledger",
-		"customers_basic",
-		"digital_store",
-		"debt_tracking",
-		"expense_tracking",
-		"recruitment",
-		"identity_kyc",
-		"public_profile",
-		"staff_management",
-		"stores",
-		"custom_domain",
-		"priority_support",
-	},
+	PlanFree:   {"digital_store", "sales", "products"},
+	PlanGrowth: {"digital_store", "sales", "products", "ledger", "invoices", "debt_tracking", "customers_basic", "staff_management"},
+	PlanPro:    {"digital_store", "sales", "products", "ledger", "invoices", "debt_tracking", "customers_basic", "staff_management", "recruitment", "stores", "identity_kyc", "public_profile", "expense_tracking", "custom_domain", "priority_support"},
+	PlanCustom: {"*"},
 }
 
 type PlanLimit struct {
@@ -138,7 +93,7 @@ func (s *Subscription) HasFeature(feature string) bool {
 		return false
 	}
 	for _, f := range features {
-		if f == feature {
+		if f == "*" || f == feature {
 			return true
 		}
 	}
@@ -147,5 +102,18 @@ func (s *Subscription) HasFeature(feature string) bool {
 
 // IsActive returns true if subscription is usable (active or in grace period)
 func (s *Subscription) IsActive() bool {
-	return s.Status == "active" || s.Status == "grace_period"
+	return s.ActiveAt(time.Now().UTC())
+}
+
+func (s *Subscription) ActiveAt(now time.Time) bool {
+	if s.Status == "grace_period" {
+		return s.GracePeriodEndsAt != nil && now.Before(*s.GracePeriodEndsAt)
+	}
+	if s.Status != "active" {
+		return false
+	}
+	if s.Plan == PlanFree {
+		return true
+	}
+	return s.CurrentPeriodEnd != nil && now.Before(*s.CurrentPeriodEnd)
 }

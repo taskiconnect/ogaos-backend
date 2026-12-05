@@ -18,9 +18,10 @@ const (
 )
 
 type Debt struct {
-	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:uuid_generate_v4()" json:"id"`
-	BusinessID uuid.UUID `gorm:"type:uuid;not null;index" json:"business_id"`
-	Direction  string    `gorm:"size:20;not null" json:"direction"` // receivable | payable
+	SaleID     *uuid.UUID `gorm:"type:uuid" json:"sale_id"`
+	ID         uuid.UUID  `gorm:"type:uuid;primaryKey;default:uuid_generate_v4()" json:"id"`
+	BusinessID uuid.UUID  `gorm:"type:uuid;not null;index" json:"business_id"`
+	Direction  string     `gorm:"size:20;not null" json:"direction"` // receivable | payable
 	// For receivables — who owes us
 	CustomerID *uuid.UUID `gorm:"type:uuid;index" json:"customer_id"`
 	// For payables — who we owe (supplier, not necessarily in our system)

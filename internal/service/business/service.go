@@ -103,6 +103,13 @@ func (s *Service) SetProfilePublic(businessID uuid.UUID, isPublic bool) error {
 		Update("is_profile_public", isPublic).Error
 }
 
+// SetVerified toggles the business verification badge from the admin panel.
+func (s *Service) SetVerified(businessID uuid.UUID, verified bool) error {
+	return s.db.Model(&models.Business{}).
+		Where("id = ?", businessID).
+		Update("is_verified", verified).Error
+}
+
 // GetPublicProfile returns a business by slug for the public storefront.
 // Increments profile_views counter.
 func (s *Service) GetPublicProfile(slug string) (*models.Business, error) {

@@ -82,7 +82,7 @@ func ParseAccessToken(tokenStr string, secret []byte) (*Claims, error) {
 		return nil, errors.New("malformed token claims")
 	}
 	// Reject admin-issued tokens on user endpoints
-	if claims.Issuer == issuerAdmin {
+	if claims.Issuer != issuerApp || claims.IsPlatform {
 		return nil, errors.New("token issuer mismatch")
 	}
 	return claims, nil

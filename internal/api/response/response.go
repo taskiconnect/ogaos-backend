@@ -53,6 +53,8 @@ func NotFound(c *gin.Context, msg string) {
 }
 
 func InternalError(c *gin.Context, msg string) {
+	log.Printf("[API_ERROR] %s: %s", c.Request.URL.Path, msg)
+	msg = "The service could not complete this request. Please try again."
 	c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": msg})
 }
 

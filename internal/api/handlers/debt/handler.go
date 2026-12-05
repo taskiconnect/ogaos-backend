@@ -3,6 +3,7 @@ package debt
 
 import (
 	"github.com/gin-gonic/gin"
+	"ogaos-backend/internal/pkg/requestdb"
 
 	"ogaos-backend/internal/api/handlers/shared"
 	"ogaos-backend/internal/api/response"
@@ -20,7 +21,7 @@ func (h *Handler) Create(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	d, err := h.service.Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
+	d, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -31,7 +32,7 @@ func (h *Handler) Create(c *gin.Context) {
 // GET /debts
 func (h *Handler) List(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
-	debts, nextCursor, err := h.service.List(shared.MustBusinessID(c), svcDebt.ListFilter{
+	debts, nextCursor, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).List(shared.MustBusinessID(c), svcDebt.ListFilter{
 		Direction:  c.Query("direction"),
 		Status:     c.Query("status"),
 		CustomerID: shared.QueryUUID(c, "customer_id"),
@@ -52,7 +53,7 @@ func (h *Handler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	d, err := h.service.Get(shared.MustBusinessID(c), id)
+	d, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		response.NotFound(c, err.Error())
 		return
@@ -71,7 +72,7 @@ func (h *Handler) RecordPayment(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	d, err := h.service.RecordPayment(shared.MustBusinessID(c), id, req)
+	d, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).RecordPayment(shared.MustBusinessID(c), id, shared.MustUserID(c), req)
 	if err != nil {
 		response.Err(c, err)
 		return

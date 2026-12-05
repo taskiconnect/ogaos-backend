@@ -127,3 +127,6 @@ func (s *Service) Delete(businessID, storeID uuid.UUID) error {
 	}
 	return s.db.Model(&store).Update("is_active", false).Error
 }
+
+func (s *Service) Database() *gorm.DB          { return s.db }
+func (s *Service) WithDB(db *gorm.DB) *Service { copy := *s; copy.db = db; return &copy }

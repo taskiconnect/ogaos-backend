@@ -4,6 +4,7 @@ package upload
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -77,7 +78,7 @@ type UploadResult struct {
 // Stored at: ogaos/businesses/{businessID}/logo/logo{ext}
 func (s *Service) UploadLogo(businessID uuid.UUID, data []byte, originalName string) (*UploadResult, error) {
 	ext := safeExt(originalName)
-	if !isImageExt(ext) {
+	if !validImage(data, ext) {
 		return nil, errors.New("logo must be an image file (jpg, png, webp)")
 	}
 	fileName := fmt.Sprintf("logo%s", ext)
@@ -97,7 +98,7 @@ func (s *Service) UploadLogo(businessID uuid.UUID, data []byte, originalName str
 // Stored at: ogaos/businesses/{businessID}/gallery/gallery-{timestamp}{ext}
 func (s *Service) UploadBusinessGalleryImage(businessID uuid.UUID, data []byte, originalName string) (*UploadResult, error) {
 	ext := safeExt(originalName)
-	if !isImageExt(ext) {
+	if !validImage(data, ext) {
 		return nil, errors.New("gallery image must be jpg, png, or webp")
 	}
 	fileName := fmt.Sprintf("gallery-%d%s", time.Now().UnixMilli(), ext)
@@ -119,7 +120,7 @@ func (s *Service) UploadBusinessGalleryImage(businessID uuid.UUID, data []byte, 
 // Stored at: ogaos/products/{productID}/image/image-{timestamp}{ext}
 func (s *Service) UploadProductImage(productID uuid.UUID, data []byte, originalName string) (*UploadResult, error) {
 	ext := safeExt(originalName)
-	if !isImageExt(ext) {
+	if !validImage(data, ext) {
 		return nil, errors.New("product image must be an image file (jpg, png, webp)")
 	}
 	fileName := fmt.Sprintf("image-%d%s", time.Now().UnixMilli(), ext)
@@ -141,7 +142,7 @@ func (s *Service) UploadProductImage(productID uuid.UUID, data []byte, originalN
 // Stored at: ogaos/products/{productID}/cover/cover{ext}
 func (s *Service) UploadCoverImage(productID uuid.UUID, data []byte, originalName string) (*UploadResult, error) {
 	ext := safeExt(originalName)
-	if !isImageExt(ext) {
+	if !validImage(data, ext) {
 		return nil, errors.New("cover image must be an image file (jpg, png, webp)")
 	}
 	fileName := fmt.Sprintf("cover%s", ext)
@@ -161,7 +162,7 @@ func (s *Service) UploadCoverImage(productID uuid.UUID, data []byte, originalNam
 // Stored at: ogaos/products/{productID}/gallery/gallery-{timestamp}{ext}
 func (s *Service) UploadProductGalleryImage(productID uuid.UUID, data []byte, originalName string) (*UploadResult, error) {
 	ext := safeExt(originalName)
-	if !isImageExt(ext) {
+	if !validImage(data, ext) {
 		return nil, errors.New("gallery image must be jpg, png, or webp")
 	}
 	fileName := fmt.Sprintf("gallery-%d%s", time.Now().UnixMilli(), ext)
@@ -233,4 +234,12 @@ func safeExt(filename string) string {
 
 func isImageExt(ext string) bool {
 	return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".gif"
+}
+
+func validImage(data []byte, ext string) bool {
+	if len(data) == 0 || len(data) > 8<<20 || !isImageExt(ext) {
+		return false
+	}
+	mime := http.DetectContentType(data)
+	return ((ext == ".jpg" || ext == ".jpeg") && mime == "image/jpeg") || (ext == ".png" && mime == "image/png") || (ext == ".webp" && mime == "image/webp")
 }

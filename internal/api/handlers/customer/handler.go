@@ -3,6 +3,7 @@ package customer
 
 import (
 	"github.com/gin-gonic/gin"
+	"ogaos-backend/internal/pkg/requestdb"
 
 	"ogaos-backend/internal/api/handlers/shared"
 	"ogaos-backend/internal/api/response"
@@ -20,7 +21,7 @@ func (h *Handler) Create(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	customer, err := h.service.Create(shared.MustBusinessID(c), req)
+	customer, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -31,7 +32,7 @@ func (h *Handler) Create(c *gin.Context) {
 // GET /customers
 func (h *Handler) List(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
-	customers, nextCursor, err := h.service.List(shared.MustBusinessID(c), svcCustomer.ListFilter{
+	customers, nextCursor, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).List(shared.MustBusinessID(c), svcCustomer.ListFilter{
 		Search: c.Query("search"),
 		Cursor: cur,
 		Limit:  limit,
@@ -49,7 +50,7 @@ func (h *Handler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	customer, err := h.service.Get(shared.MustBusinessID(c), id)
+	customer, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		response.NotFound(c, err.Error())
 		return
@@ -68,7 +69,7 @@ func (h *Handler) Update(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	customer, err := h.service.Update(shared.MustBusinessID(c), id, req)
+	customer, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -82,7 +83,7 @@ func (h *Handler) Delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.service.Delete(shared.MustBusinessID(c), id); err != nil {
+	if err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Delete(shared.MustBusinessID(c), id); err != nil {
 		response.Err(c, err)
 		return
 	}

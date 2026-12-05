@@ -55,10 +55,7 @@ func (h *Handler) StartVerification(c *gin.Context) {
 		return
 	}
 
-	response.OK(c, gin.H{
-		"message": "otp sent successfully",
-		"data":    result,
-	})
+	response.OK(c, result)
 }
 
 func (h *Handler) ResendVerification(c *gin.Context) {
@@ -82,10 +79,7 @@ func (h *Handler) ResendVerification(c *gin.Context) {
 		return
 	}
 
-	response.OK(c, gin.H{
-		"message": "otp resent successfully",
-		"data":    result,
-	})
+	response.OK(c, result)
 }
 
 func (h *Handler) ConfirmVerification(c *gin.Context) {
@@ -113,10 +107,7 @@ func (h *Handler) ConfirmVerification(c *gin.Context) {
 		return
 	}
 
-	response.OK(c, gin.H{
-		"message": "payout account saved successfully",
-		"data":    result,
-	})
+	response.OK(c, result)
 }
 
 func (h *Handler) GetDefaultAccount(c *gin.Context) {

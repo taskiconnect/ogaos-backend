@@ -60,9 +60,9 @@ type CreateItemRequest struct {
 	ProductID   *uuid.UUID `json:"product_id"`
 	ProductName string     `json:"product_name" binding:"required"`
 	ProductSKU  *string    `json:"product_sku"`
-	UnitPrice   int64      `json:"unit_price" binding:"required,min=1"`
-	Quantity    int        `json:"quantity" binding:"required,min=1"`
-	Discount    int64      `json:"discount"`
+	UnitPrice   int64      `json:"unit_price" binding:"required,min=1,max=10000000000"`
+	Quantity    int        `json:"quantity" binding:"required,min=1,max=100000"`
+	Discount    int64      `json:"discount" binding:"min=0,max=1000000000000000"`
 }
 
 type CreateRequest struct {
@@ -71,13 +71,13 @@ type CreateRequest struct {
 	WalkInCustomer   *WalkInCustomer     `json:"walk_in_customer"`
 	InvoiceID        *uuid.UUID          `json:"invoice_id"`
 	StaffName        *string             `json:"staff_name"`
-	Items            []CreateItemRequest `json:"items" binding:"required,min=1"`
+	Items            []CreateItemRequest `json:"items" binding:"required,min=1,max=500,dive"`
 	PaymentMethod    string              `json:"payment_method" binding:"required"`
 	AmountPaid       int64               `json:"amount_paid"`
-	DiscountAmount   int64               `json:"discount_amount"`
-	VATRate          float64             `json:"vat_rate"`
+	DiscountAmount   int64               `json:"discount_amount" binding:"min=0,max=1000000000000000"`
+	VATRate          float64             `json:"vat_rate" binding:"min=0,max=100"`
 	VATInclusive     bool                `json:"vat_inclusive"`
-	WHTRate          float64             `json:"wht_rate"`
+	WHTRate          float64             `json:"wht_rate" binding:"min=0,max=100"`
 	Notes            *string             `json:"notes"`
 	SendReceiptEmail bool                `json:"send_receipt_email"`
 }
@@ -93,7 +93,7 @@ type ListFilter struct {
 }
 
 type RecordPaymentRequest struct {
-	Amount        int64  `json:"amount" binding:"required,min=1"`
+	Amount        int64  `json:"amount" binding:"required,min=1,max=1000000000000"`
 	PaymentMethod string `json:"payment_method"`
 	Note          string `json:"note"`
 }
@@ -407,6 +407,13 @@ func (s *Service) Create(businessID, recordedBy uuid.UUID, req CreateRequest, id
 
 		for _, item := range req.Items {
 			if item.ProductID != nil {
+				var product models.Product
+				if err := tx.Where("id = ? AND business_id = ?", *item.ProductID, businessID).First(&product).Error; err != nil {
+					return apperr.New(apperr.CodeBadRequest, "Invalid product")
+				}
+				if product.TrackInventory && product.StockQuantity < item.Quantity {
+					return apperr.New(apperr.CodeBadRequest, "Insufficient stock")
+				}
 				if err := tx.Model(&models.Product{}).
 					Where("id = ? AND business_id = ? AND track_inventory = true", *item.ProductID, businessID).
 					UpdateColumn("stock_quantity", gorm.Expr("stock_quantity - ?", item.Quantity)).Error; err != nil {
@@ -427,6 +434,7 @@ func (s *Service) Create(businessID, recordedBy uuid.UUID, req CreateRequest, id
 
 			if sale.BalanceDue > 0 {
 				debt := models.Debt{
+					SaleID:      &sale.ID,
 					BusinessID:  businessID,
 					Direction:   models.DebtDirectionReceivable,
 					CustomerID:  req.CustomerID,
@@ -530,15 +538,11 @@ func (s *Service) Create(businessID, recordedBy uuid.UUID, req CreateRequest, id
 			Notes:             sale.Notes,
 		}
 
-		if sendErr := s.receiptSender.SendSaleReceipt(payload); sendErr == nil {
-			now := time.Now().UTC()
-			_ = s.db.Model(&models.Sale{}).
-				Where("id = ? AND business_id = ?", sale.ID, businessID).
-				Update("receipt_sent_at", now).Error
-			sale.ReceiptSentAt = &now
+		if sendErr := s.receiptSender.SendSaleReceipt(payload); sendErr != nil {
+			return nil, sendErr
 		}
-		// Receipt send failures are intentionally non-fatal — the sale has
-		// already committed. Re-trigger via POST /sales/:id/receipt if needed.
+		// Delivery is queued; the worker records provider acceptance separately.
+
 	}
 
 	return &sale, nil
@@ -592,10 +596,9 @@ func (s *Service) Cancel(businessID, saleID, cancelledBy uuid.UUID, req CancelRe
 				return fromDB(err)
 			}
 
-			debtDesc := fmt.Sprintf("Balance from sale %s", sale.SaleNumber)
 			var debt models.Debt
-			if err := tx.Where("business_id = ? AND description = ? AND status != ?",
-				businessID, debtDesc, models.DebtStatusSettled).
+			if err := tx.Where("business_id = ? AND sale_id = ? AND status != ?",
+				businessID, sale.ID, models.DebtStatusSettled).
 				First(&debt).Error; err == nil {
 				remainingDue := debt.AmountDue
 
@@ -681,6 +684,9 @@ func (s *Service) RecordPayment(businessID, saleID, recordedBy uuid.UUID, req Re
 	}
 
 	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&models.Payment{BusinessID: businessID, SourceType: "sale", SourceID: sale.ID, Amount: req.Amount, Channel: paymentMethod, Status: "successful", RecordedBy: recordedBy, PaidAt: time.Now().UTC()}).Error; err != nil {
+			return err
+		}
 		if err := tx.Model(&sale).Updates(map[string]interface{}{
 			"amount_paid":    sale.AmountPaid,
 			"balance_due":    sale.BalanceDue,
@@ -691,8 +697,7 @@ func (s *Service) RecordPayment(businessID, saleID, recordedBy uuid.UUID, req Re
 		}
 
 		var debt models.Debt
-		debtDesc := fmt.Sprintf("Balance from sale %s", sale.SaleNumber)
-		err := tx.Where("business_id = ? AND description = ?", businessID, debtDesc).
+		err := tx.Where("business_id = ? AND sale_id = ?", businessID, sale.ID).
 			First(&debt).Error
 
 		if err == nil {
@@ -898,4 +903,13 @@ func (s *Service) nextReceiptNumber(businessID uuid.UUID) (string, error) {
 	}
 	return fmt.Sprintf("RC-%06d", seq.LastReceiptNumber), nil
 }
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           
+
+func (s *Service) Database() *gorm.DB { return s.db }
+func (s *Service) WithDB(db *gorm.DB) *Service {
+	copy := *s
+	copy.db = db
+	if _, ok := s.receiptSender.(*EmailReceiptSender); ok {
+		copy.receiptSender = NewEmailReceiptSender(db)
+	}
+	return &copy
+}

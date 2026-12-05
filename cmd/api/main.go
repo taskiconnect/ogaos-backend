@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	handlerAdminAuth "ogaos-backend/internal/api/handlers/admin_auth"
+	handlerAdminBusiness "ogaos-backend/internal/api/handlers/admin_business"
 	handlerAuth "ogaos-backend/internal/api/handlers/auth"
 	handlerBusiness "ogaos-backend/internal/api/handlers/business"
 	handlerCoupon "ogaos-backend/internal/api/handlers/coupon"
@@ -38,9 +40,11 @@ import (
 
 	pkgImageKit "ogaos-backend/internal/external/imagekit"
 	pkgPaystack "ogaos-backend/internal/external/paystack"
-	pkgRedis "ogaos-backend/internal/pkg/redis"
+
+	// pkgRedis "ogaos-backend/internal/pkg/redis" // unused while Redis is disabled — see main() below
 
 	svcAdminAuth "ogaos-backend/internal/service/admin_auth"
+	svcAdminBusiness "ogaos-backend/internal/service/admin_business"
 	svcAuth "ogaos-backend/internal/service/auth"
 	svcBusiness "ogaos-backend/internal/service/business"
 	svcCoupon "ogaos-backend/internal/service/coupon"
@@ -76,30 +80,40 @@ func main() {
 	logger.Info("starting ogaos backend", "env", cfg.Env)
 
 	db.InitDB()
+	var schema struct {
+		Version int
+		Dirty   bool
+	}
+	if err := db.DB.Raw("SELECT version,dirty FROM schema_migrations LIMIT 1").Scan(&schema).Error; err != nil || schema.Dirty || schema.Version < 24 {
+		log.Fatal("Apply migration 000024 to a clean schema before starting this release")
+	}
+
 	logger.Info("database connected")
 
-	// Redis is optional. If UPSTASH_REDIS_URL isn't set, redisClient stays
-	// nil and any rate limiter built on top of it fails open (see
-	// internal/pkg/redis/rate_limiter.go). Re-enable as a hard requirement
-	// once Redis is back in the stack.
+	// Redis is temporarily disabled project-wide — connection attempt is
+	// commented out below so it never dials out, regardless of whether
+	// UPSTASH_REDIS_URL is set in the environment. redisClient stays nil and
+	// every rate limiter built on top of it fails open (see
+	// internal/pkg/redis/rate_limiter.go). Uncomment this block to re-enable.
 	var redisClient *goredis.Client
 
-	if cfg.HasRedis() {
-		var err error
-		redisClient, err = pkgRedis.NewClient(cfg.UpstashRedisURL)
-		if err != nil {
-			logger.Error("failed to create redis client", "error", err)
-			os.Exit(1)
-		}
-
-		if err := pkgRedis.Ping(context.Background(), redisClient); err != nil {
-			logger.Error("failed to connect to redis", "error", err)
-			os.Exit(1)
-		}
-		logger.Info("redis connected")
-	} else {
-		logger.Warn("redis disabled — UPSTASH_REDIS_URL not set, rate limiting will fail open")
-	}
+	// if cfg.HasRedis() {
+	// 	var err error
+	// 	redisClient, err = pkgRedis.NewClient(cfg.UpstashRedisURL)
+	// 	if err != nil {
+	// 		logger.Error("failed to create redis client", "error", err)
+	// 		os.Exit(1)
+	// 	}
+	//
+	// 	if err := pkgRedis.Ping(context.Background(), redisClient); err != nil {
+	// 		logger.Error("failed to connect to redis", "error", err)
+	// 		os.Exit(1)
+	// 	}
+	// 	logger.Info("redis connected")
+	// } else {
+	// 	logger.Warn("redis disabled — UPSTASH_REDIS_URL not set, rate limiting will fail open")
+	// }
+	logger.Warn("redis disabled in code — rate limiting will fail open")
 
 	ikClient := pkgImageKit.NewClient(
 		cfg.ImageKitPublicKey,
@@ -142,6 +156,7 @@ func main() {
 	digitalSvc := svcDigital.NewService(db.DB, ikClient, cfg.FrontendURL, cfg.PlatformFeePercent)
 	couponService := svcCoupon.NewService(db.DB)
 	subscriptionSvc := svcSubscription.NewService(db.DB, cfg.FrontendURL, couponService)
+	adminBusinessSvc := svcAdminBusiness.NewService(db.DB, subscriptionSvc)
 	payoutSvc := svcPayout.NewService(db.DB)
 	uploadSvc := svcUpload.NewService(ikClient)
 
@@ -155,6 +170,7 @@ func main() {
 
 	authHandler := handlerAuth.NewHandler(authService, isProd, logger)
 	adminAuthHandler := handlerAdminAuth.NewHandler(adminAuthService, isProd, logger)
+	adminBusinessHandler := handlerAdminBusiness.NewHandler(adminBusinessSvc)
 
 	healthHandler := handlerHealth.NewHandler(db.DB)
 	locationHandler := handlerLocation.NewHandler(locService)
@@ -227,6 +243,7 @@ func main() {
 		couponHandler,
 		subscriptionHandler,
 		adminAuthHandler,
+		adminBusinessHandler,
 		publicHandler,
 		payoutHandler,
 	)

@@ -23,6 +23,13 @@ func main() {
 
 	// Initialize database connection
 	db.InitDB()
+	var schema struct {
+		Version int
+		Dirty   bool
+	}
+	if err := db.DB.Raw("SELECT version,dirty FROM schema_migrations LIMIT 1").Scan(&schema).Error; err != nil || schema.Dirty || schema.Version < 23 {
+		panic("Apply migration 000023 before starting workers")
+	}
 	log.Println("Database connected successfully")
 
 	// Initialize external clients

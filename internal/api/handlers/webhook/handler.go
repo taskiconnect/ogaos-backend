@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -38,12 +39,7 @@ func NewHandler(
 }
 
 func (h *Handler) Paystack(c *gin.Context) {
-	allowedIPs := []string{"52.31.139.75", "52.49.173.169", "52.214.14.220"}
-	if !contains(allowedIPs, c.ClientIP()) {
-		log.Printf("[WEBHOOK] Blocked non-Paystack IP: %s", c.ClientIP())
-		c.JSON(http.StatusForbidden, gin.H{"success": false})
-		return
-	}
+	// HMAC verification authenticates callbacks behind reverse proxies.
 
 	body, err := pkgPaystack.VerifySignature(c.Request, h.paystackSecret)
 	if err != nil {
@@ -58,14 +54,17 @@ func (h *Handler) Paystack(c *gin.Context) {
 		return
 	}
 
+	if err := h.processPaystackEvent(event); err != nil {
+		log.Printf("[WEBHOOK] processing failed: %v", err)
+		c.JSON(503, gin.H{"message": "Please retry callback"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "received"})
-
-	go h.processPaystackEvent(event)
 }
 
 func (h *Handler) Flutterwave(c *gin.Context) {
 	receivedHash := c.GetHeader("verif-hash")
-	if receivedHash != h.flutterwaveHash {
+	if h.flutterwaveHash == "" || receivedHash != h.flutterwaveHash {
 		log.Printf("[WEBHOOK] Flutterwave: invalid hash from IP %s", c.ClientIP())
 		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "invalid signature"})
 		return
@@ -84,11 +83,11 @@ func contains(slice []string, item string) bool {
 	return false
 }
 
-func (h *Handler) processPaystackEvent(event *pkgPaystack.WebhookEvent) {
+func (h *Handler) processPaystackEvent(event *pkgPaystack.WebhookEvent) error {
 	switch event.Event {
 	case pkgPaystack.EventChargeSuccess:
 		if data, err := pkgPaystack.ParseChargeData(event.Data); err == nil {
-			h.onChargeSuccess(data)
+			return h.onChargeSuccess(data)
 		} else {
 			log.Printf("[WEBHOOK] failed to parse charge.success: %v", err)
 		}
@@ -127,11 +126,12 @@ func (h *Handler) processPaystackEvent(event *pkgPaystack.WebhookEvent) {
 	default:
 		log.Printf("[WEBHOOK] unhandled event: %s", event.Event)
 	}
+	return nil
 }
 
-func (h *Handler) onChargeSuccess(data *pkgPaystack.ChargeData) {
+func (h *Handler) onChargeSuccess(data *pkgPaystack.ChargeData) error {
 	if data == nil || strings.TrimSpace(data.Status) != "success" {
-		return
+		return errors.New("invalid charge status")
 	}
 
 	paymentType, _ := data.Metadata["type"].(string)
@@ -141,7 +141,7 @@ func (h *Handler) onChargeSuccess(data *pkgPaystack.ChargeData) {
 	case "digital_product":
 		if err := h.digitalSvc.MarkOrderPaidByReference(data.Reference); err != nil {
 			log.Printf("[WEBHOOK] digital order finalization failed ref=%s: %v", data.Reference, err)
-			return
+			return errors.New("charge validation or finalization failed")
 		}
 		log.Printf("[WEBHOOK] Digital order finalized ref=%s", data.Reference)
 
@@ -149,22 +149,22 @@ func (h *Handler) onChargeSuccess(data *pkgPaystack.ChargeData) {
 		pending, err := h.subscriptionSvc.FindPendingByReference(data.Reference)
 		if err != nil {
 			log.Printf("[SECURITY] pending not found ref=%s", data.Reference)
-			return
+			return errors.New("charge validation or finalization failed")
 		}
 
-		if int64(data.Amount) != pending.FinalAmount {
+		if int64(data.Amount) != pending.FinalAmount || data.Currency != "NGN" {
 			log.Printf("[SECURITY] amount mismatch! webhook=%d expected=%d ref=%s", data.Amount, pending.FinalAmount, data.Reference)
-			return
+			return errors.New("charge validation or finalization failed")
 		}
 
 		businessIDFromMeta, _ := data.Metadata["business_id"].(string)
 		if businessIDFromMeta != pending.BusinessID.String() {
 			log.Printf("[SECURITY] business_id mismatch ref=%s", data.Reference)
-			return
+			return errors.New("charge validation or finalization failed")
 		}
 
 		if _, err := h.subscriptionSvc.ActivateFromSuccessfulPayment(data.Reference); err != nil {
-			log.Printf("[WEBHOOK] subscription activation failed ref=%s: %v", data.Reference, err)
+			return err
 		} else {
 			log.Printf("[WEBHOOK] Subscription activated ref=%s", data.Reference)
 		}
@@ -172,4 +172,5 @@ func (h *Handler) onChargeSuccess(data *pkgPaystack.ChargeData) {
 	default:
 		log.Printf("[WEBHOOK] charge.success with unknown payment type ref=%s type=%s", data.Reference, paymentType)
 	}
+	return nil
 }

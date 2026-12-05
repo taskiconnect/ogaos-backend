@@ -43,7 +43,7 @@ func HashPassword(password string) (string, error) {
 
 func VerifyPassword(password, encodedHash string) (bool, error) {
 	parts := strings.Split(encodedHash, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
+	if len(parts) != 6 || parts[1] != "argon2id" || parts[2] != "v=19" || len(password) > 1024 {
 		return false, fmt.Errorf("invalid argon2id hash format")
 	}
 
@@ -53,6 +53,9 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 		return false, fmt.Errorf("failed to parse argon2 parameters")
 	}
 
+	if p.memory < 8192 || p.memory > 65536 || p.iterations < 1 || p.iterations > 4 || p.parallelism < 1 || p.parallelism > 8 {
+		return false, fmt.Errorf("unsupported password hash parameters")
+	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
 	if err != nil {
 		return false, err
@@ -63,6 +66,9 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 		return false, err
 	}
 
+	if len(salt) < 8 || len(salt) > 64 || len(expectedHash) != 32 {
+		return false, fmt.Errorf("invalid password hash length")
+	}
 	computedHash := argon2.IDKey([]byte(password), salt, p.iterations, p.memory, uint8(p.parallelism), uint32(len(expectedHash)))
 
 	return subtle.ConstantTimeCompare(computedHash, expectedHash) == 1, nil

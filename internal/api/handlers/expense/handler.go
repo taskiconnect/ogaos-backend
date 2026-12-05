@@ -3,6 +3,7 @@ package expense
 
 import (
 	"github.com/gin-gonic/gin"
+	"ogaos-backend/internal/pkg/requestdb"
 
 	"ogaos-backend/internal/api/handlers/shared"
 	"ogaos-backend/internal/api/response"
@@ -20,7 +21,7 @@ func (h *Handler) Create(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	exp, err := h.service.Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
+	exp, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -31,7 +32,7 @@ func (h *Handler) Create(c *gin.Context) {
 // GET /expenses
 func (h *Handler) List(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
-	expenses, nextCursor, err := h.service.List(shared.MustBusinessID(c), svcExpense.ListFilter{
+	expenses, nextCursor, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).List(shared.MustBusinessID(c), svcExpense.ListFilter{
 		StoreID:     shared.QueryUUID(c, "store_id"),
 		ExpenseType: c.Query("expense_type"),
 		Category:    c.Query("category"),
@@ -55,7 +56,7 @@ func (h *Handler) MonthlySummary(c *gin.Context) {
 		response.BadRequest(c, "year and month query params are required")
 		return
 	}
-	summary, err := h.service.MonthlySummary(shared.MustBusinessID(c), year, month)
+	summary, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).MonthlySummary(shared.MustBusinessID(c), year, month)
 	if err != nil {
 		response.InternalError(c, err.Error())
 		return
@@ -69,7 +70,7 @@ func (h *Handler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	exp, err := h.service.Get(shared.MustBusinessID(c), id)
+	exp, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		response.NotFound(c, err.Error())
 		return
@@ -88,7 +89,7 @@ func (h *Handler) Update(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	exp, err := h.service.Update(shared.MustBusinessID(c), id, req)
+	exp, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -102,7 +103,7 @@ func (h *Handler) Delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.service.Delete(shared.MustBusinessID(c), id); err != nil {
+	if err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Delete(shared.MustBusinessID(c), id); err != nil {
 		response.Err(c, err)
 		return
 	}

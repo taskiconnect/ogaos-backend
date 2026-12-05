@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"net/http"
+	"ogaos-backend/internal/pkg/requestdb"
 
 	"github.com/gin-gonic/gin"
 
@@ -30,7 +31,7 @@ func NewHandler(sub *subscription.Service, couponSvc *coupon.Service, paystack *
 
 func (h *Handler) Get(c *gin.Context) {
 	businessID := shared.MustBusinessID(c)
-	sub, err := h.subscriptionService.Get(businessID)
+	sub, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).Get(businessID)
 	if err != nil {
 		response.NotFound(c, "subscription not found")
 		return
@@ -80,7 +81,7 @@ func (h *Handler) Initiate(c *gin.Context) {
 		return
 	}
 
-	data, err := h.subscriptionService.InitiatePayment(
+	data, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).InitiatePayment(
 		businessID,
 		req.Plan,
 		req.PeriodMonths,
@@ -142,7 +143,7 @@ func (h *Handler) Verify(c *gin.Context) {
 
 	// 1. Ensure the pending record exists and belongs to this business.
 	//    This prevents one user activating another's subscription.
-	pending, err := h.subscriptionService.FindPendingByReference(req.Reference)
+	pending, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).FindPendingByReference(req.Reference)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "payment reference not found"})
 		return
@@ -168,7 +169,7 @@ func (h *Handler) Verify(c *gin.Context) {
 	}
 
 	// 3. Activate the subscription. Safe to call even if webhook already did it.
-	sub, err := h.subscriptionService.ActivateFromSuccessfulPayment(req.Reference)
+	sub, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).ActivateFromSuccessfulPayment(req.Reference)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": err.Error()})
 		return

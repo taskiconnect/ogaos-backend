@@ -50,7 +50,8 @@ func (s *EmailReceiptSender) SendSaleReceipt(payload ReceiptEmailPayload) error 
 		},
 	}
 
-	return email.SendReceiptEmail(payload.ToEmail, sale, business.Name)
+	subject, body := email.ReceiptContent(sale, business.Name)
+	return s.db.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html) VALUES(?,?,?,?) ON CONFLICT(dedup_key) DO NOTHING", "receipt:"+sale.ID.String(), payload.ToEmail, subject, body).Error
 }
 
 var _ ReceiptSender = (*EmailReceiptSender)(nil)

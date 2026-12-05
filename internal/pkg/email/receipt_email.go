@@ -4,6 +4,7 @@ package email
 
 import (
 	"fmt"
+	htmlpkg "html"
 	"strings"
 	"time"
 
@@ -12,7 +13,11 @@ import (
 
 // SendReceiptEmail emails a formatted HTML receipt to the customer.
 func SendReceiptEmail(to string, sale *models.Sale, businessName string) error {
-	subject := fmt.Sprintf("Your receipt from %s – %s", businessName, sale.SaleNumber)
+	subject, body := ReceiptContent(sale, businessName)
+	return send(to, subject, body)
+}
+func ReceiptContent(sale *models.Sale, businessName string) (string, string) {
+	subject := fmt.Sprintf("Your receipt from %s – %s", htmlpkg.EscapeString(businessName), sale.SaleNumber)
 
 	// Build items rows
 	var rows strings.Builder
@@ -24,7 +29,7 @@ func SendReceiptEmail(to string, sale *models.Sale, businessName string) error {
 				<td style="padding:10px 0;border-bottom:1px solid #f0f0f0;text-align:right;">%s</td>
 				<td style="padding:10px 0;border-bottom:1px solid #f0f0f0;text-align:right;">%s</td>
 			</tr>`,
-			item.ProductName,
+			htmlpkg.EscapeString(item.ProductName),
 			item.Quantity,
 			formatKobo(item.UnitPrice),
 			formatKobo(item.TotalPrice),
@@ -145,8 +150,8 @@ func SendReceiptEmail(to string, sale *models.Sale, businessName string) error {
 </table>
 </body>
 </html>`,
-		businessName,
-		customerName,
+		htmlpkg.EscapeString(businessName),
+		htmlpkg.EscapeString(customerName),
 		receiptNumber,
 		time.Now().Format("2 Jan 2006, 3:04 PM"),
 		rows.String(),
@@ -161,7 +166,7 @@ func SendReceiptEmail(to string, sale *models.Sale, businessName string) error {
 	)
 
 	// send() is the unexported helper in email.go — same package, so accessible
-	return send(to, subject, html)
+	return subject, html
 }
 
 func receiptVATRow(sale *models.Sale) string {

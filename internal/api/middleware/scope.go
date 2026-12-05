@@ -1,8 +1,11 @@
 package middleware
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"ogaos-backend/internal/domain/models"
+	"ogaos-backend/internal/pkg/requestdb"
 	"strconv"
 	"time"
 
@@ -82,33 +85,17 @@ func SubscriptionGuard(db *gorm.DB, feature string) gin.HandlerFunc {
 			return
 		}
 
-		var sub struct {
-			Plan   string `gorm:"column:plan"`
-			Status string `gorm:"column:status"`
-		}
-
-		if err := db.Table("subscriptions").
-			Where("business_id = ?", businessID).
-			Select("plan, status").
-			First(&sub).Error; err != nil {
+		var sub models.Subscription
+		err := requestdb.Get(c, db).Where("business_id = ?", businessID).First(&sub).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			sub.Plan = "free"
 			sub.Status = "active"
+		} else if err != nil {
+			c.AbortWithStatusJSON(503, gin.H{"message": "Subscription check unavailable"})
+			return
 		}
-
-		if sub.Plan == "" {
-			sub.Plan = "free"
-		}
-		if sub.Status == "" {
-			sub.Status = "active"
-		}
-
-		if sub.Status != "active" && sub.Status != "grace_period" {
-			c.AbortWithStatusJSON(http.StatusPaymentRequired, gin.H{
-				"success":          false,
-				"upgrade_required": true,
-				"current_plan":     sub.Plan,
-				"message":          "your subscription has expired. Please renew to continue.",
-			})
+		if !sub.IsActive() {
+			c.AbortWithStatusJSON(402, gin.H{"upgrade_required": true, "message": "Your subscription has expired. Please renew."})
 			return
 		}
 
@@ -157,11 +144,15 @@ func LimitGuard(db *gorm.DB, resource string) gin.HandlerFunc {
 			MaxCustomers int    `gorm:"column:max_customers"`
 		}
 
-		if err := db.Table("subscriptions").
+		if err := requestdb.Get(c, db).Table("subscriptions").
 			Where("business_id = ?", businessID).
 			Select("plan, max_staff, max_stores, max_products, max_customers").
 			First(&sub).Error; err != nil {
-			// Free plan defaults on lookup failure
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				c.AbortWithStatusJSON(503, gin.H{"message": "Limit check unavailable"})
+				return
+			}
+			// Free defaults only when no subscription exists
 			sub.Plan = "free"
 			sub.MaxStaff = 0
 			sub.MaxStores = 0
@@ -199,7 +190,7 @@ func LimitGuard(db *gorm.DB, resource string) gin.HandlerFunc {
 			resetsAt := startOfMonth.AddDate(0, 1, 0)
 
 			var count int64
-			query := db.Table(table).Where("business_id = ? AND created_at >= ?", businessID, startOfMonth)
+			query := requestdb.Get(c, db).Table(table).Where("business_id = ? AND created_at >= ?", businessID, startOfMonth)
 
 			if resource == "products" {
 				query = query.Where("is_active = true")
@@ -264,7 +255,7 @@ func LimitGuard(db *gorm.DB, resource string) gin.HandlerFunc {
 		}
 
 		var count int64
-		query := db.Table(table).Where("business_id = ?", businessID)
+		query := requestdb.Get(c, db).Table(table).Where("business_id = ?", businessID)
 
 		if resource == "staff" || resource == "products" || resource == "customers" {
 			query = query.Where("is_active = true")
@@ -296,54 +287,7 @@ func LimitGuard(db *gorm.DB, resource string) gin.HandlerFunc {
 }
 
 func planHasFeature(plan, feature string) bool {
-	features := map[string][]string{
-		"free": {
-			"digital_store",
-			"sales",
-			"products",
-		},
-		"growth": {
-			"digital_store",
-			"sales",
-			"products",
-			"ledger",
-			"invoices",
-			"debt_tracking",
-			"customers_basic",
-			"staff_management",
-		},
-		"pro": {
-			"digital_store",
-			"sales",
-			"products",
-			"ledger",
-			"invoices",
-			"debt_tracking",
-			"customers_basic",
-			"staff_management",
-			"recruitment",
-			"stores",
-			"identity_kyc",
-			"public_profile",
-			"expense_tracking",
-			"custom_domain",
-			"priority_support",
-		},
-		"custom": {
-			"*",
-		},
-	}
-
-	if plan == "custom" {
-		return true
-	}
-
-	for _, f := range features[plan] {
-		if f == "*" || f == feature {
-			return true
-		}
-	}
-	return false
+	return (&models.Subscription{Plan: plan}).HasFeature(feature)
 }
 
 func requiredPlanForFeature(feature string) string {

@@ -275,3 +275,6 @@ func (s *Service) ListForFrontStore(businessID uuid.UUID, storeID *uuid.UUID) ([
 	}
 	return products, nil
 }
+
+func (s *Service) Database() *gorm.DB          { return s.db }
+func (s *Service) WithDB(db *gorm.DB) *Service { copy := *s; copy.db = db; return &copy }

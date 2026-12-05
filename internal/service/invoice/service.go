@@ -3,8 +3,10 @@ package invoice
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"strings"
 	"time"
 
@@ -55,9 +57,9 @@ type InvoiceItemInput struct {
 	ProductID    *uuid.UUID `json:"product_id"`
 	Description  string     `json:"description" binding:"required"`
 	ProductSKU   *string    `json:"product_sku"`
-	UnitPrice    int64      `json:"unit_price" binding:"required,min=1"`
-	Quantity     int        `json:"quantity" binding:"required,min=1"`
-	Discount     int64      `json:"discount"`
+	UnitPrice    int64      `json:"unit_price" binding:"required,min=1,max=10000000000"`
+	Quantity     int        `json:"quantity" binding:"required,min=1,max=100000"`
+	Discount     int64      `json:"discount" binding:"min=0,max=1000000000000000"`
 	VATInclusive bool       `json:"vat_inclusive"`
 }
 
@@ -66,11 +68,11 @@ type CreateRequest struct {
 	CustomerID     *uuid.UUID         `json:"customer_id"`
 	IssueDate      *DateOnly          `json:"issue_date"`
 	DueDate        DateOnly           `json:"due_date" binding:"required"`
-	Items          []InvoiceItemInput `json:"items" binding:"required,min=1"`
-	DiscountAmount int64              `json:"discount_amount"`
-	VATRate        float64            `json:"vat_rate"`
+	Items          []InvoiceItemInput `json:"items" binding:"required,min=1,max=500,dive"`
+	DiscountAmount int64              `json:"discount_amount" binding:"min=0,max=1000000000000000"`
+	VATRate        float64            `json:"vat_rate" binding:"min=0,max=100"`
 	VATInclusive   bool               `json:"vat_inclusive"`
-	WHTRate        float64            `json:"wht_rate"`
+	WHTRate        float64            `json:"wht_rate" binding:"min=0,max=100"`
 	PaymentTerms   *string            `json:"payment_terms"`
 	Notes          *string            `json:"notes"`
 }
@@ -80,11 +82,11 @@ type UpdateRequest struct {
 	CustomerID     *uuid.UUID         `json:"customer_id"`
 	IssueDate      *DateOnly          `json:"issue_date"`
 	DueDate        *DateOnly          `json:"due_date"`
-	Items          []InvoiceItemInput `json:"items" binding:"required,min=1"`
-	DiscountAmount int64              `json:"discount_amount"`
-	VATRate        float64            `json:"vat_rate"`
+	Items          []InvoiceItemInput `json:"items" binding:"required,min=1,max=500,dive"`
+	DiscountAmount int64              `json:"discount_amount" binding:"min=0,max=1000000000000000"`
+	VATRate        float64            `json:"vat_rate" binding:"min=0,max=100"`
 	VATInclusive   bool               `json:"vat_inclusive"`
-	WHTRate        float64            `json:"wht_rate"`
+	WHTRate        float64            `json:"wht_rate" binding:"min=0,max=100"`
 	PaymentTerms   *string            `json:"payment_terms"`
 	Notes          *string            `json:"notes"`
 }
@@ -498,21 +500,22 @@ func (s *Service) Send(businessID, invoiceID uuid.UUID) (*models.Invoice, error)
 			customerName = "Customer"
 		}
 
-		go emailpkg.SendInvoice(
-			*inv.Customer.Email,
-			customerName,
-			inv.Business.Name,
-			inv.InvoiceNumber,
-			viewURL,
-			pdfBytes,
-			filename,
-		)
+		body := fmt.Sprintf("<p>Hello %s,</p><p>Your invoice <strong>%s</strong> from %s is attached.</p><p><a href=\"%s\">View your invoice</a></p>", html.EscapeString(customerName), html.EscapeString(inv.InvoiceNumber), html.EscapeString(inv.Business.Name), html.EscapeString(viewURL))
+		attachments, _ := json.Marshal([]emailpkg.Attachment{{Filename: filename, Content: pdfBytes, ContentType: "application/pdf"}})
+		key := fmt.Sprintf("invoice:%s:%s", inv.ID, inv.InvoiceNumber)
+		if err := s.db.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html,attachments) VALUES(?,?,?,?,?::jsonb) ON CONFLICT(dedup_key) DO NOTHING", key, *inv.Customer.Email, "Invoice "+inv.InvoiceNumber, body, string(attachments)).Error; err != nil {
+			return nil, err
+		}
+
 	}
 
 	return &inv, nil
 }
 
-func (s *Service) RecordPayment(businessID, invoiceID uuid.UUID, amountPaid int64) (*models.Invoice, error) {
+func (s *Service) RecordPayment(businessID, invoiceID, recordedBy uuid.UUID, amountPaid int64) (*models.Invoice, error) {
+	if amountPaid < 1 {
+		return nil, errors.New("Payment must be positive")
+	}
 	var inv models.Invoice
 	if err := s.db.Where("id = ? AND business_id = ?", invoiceID, businessID).First(&inv).Error; err != nil {
 		return nil, ErrNotFound
@@ -543,6 +546,12 @@ func (s *Service) RecordPayment(businessID, invoiceID uuid.UUID, amountPaid int6
 	}
 
 	if err := s.db.Model(&inv).Updates(updates).Error; err != nil {
+		return nil, err
+	}
+	if err := s.db.Create(&models.Payment{BusinessID: businessID, SourceType: "invoice", SourceID: invoiceID, Amount: amountPaid, Channel: "manual", Status: "successful", RecordedBy: recordedBy, PaidAt: time.Now().UTC()}).Error; err != nil {
+		return nil, err
+	}
+	if err := s.db.Create(&models.LedgerEntry{BusinessID: businessID, Type: models.LedgerCredit, SourceType: "invoice", SourceID: invoiceID, Amount: amountPaid, Description: "Invoice payment", RecordedBy: recordedBy}).Error; err != nil {
 		return nil, err
 	}
 	return s.Get(businessID, invoiceID)
@@ -623,3 +632,6 @@ func generatePublicToken() (string, error) {
 	}
 	return hex.EncodeToString(b), nil
 }
+
+func (s *Service) Database() *gorm.DB          { return s.db }
+func (s *Service) WithDB(db *gorm.DB) *Service { copy := *s; copy.db = db; return &copy }

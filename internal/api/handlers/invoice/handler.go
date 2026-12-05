@@ -2,6 +2,7 @@ package invoice
 
 import (
 	"errors"
+	"ogaos-backend/internal/pkg/requestdb"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -22,7 +23,7 @@ func (h *Handler) Create(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	inv, err := h.service.Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -43,7 +44,7 @@ func (h *Handler) Update(c *gin.Context) {
 		return
 	}
 
-	inv, err := h.service.Update(shared.MustBusinessID(c), id, req)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, err.Error())
@@ -63,7 +64,7 @@ func (h *Handler) Revise(c *gin.Context) {
 		return
 	}
 
-	inv, err := h.service.Revise(shared.MustBusinessID(c), shared.MustUserID(c), id)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Revise(shared.MustBusinessID(c), shared.MustUserID(c), id)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, err.Error())
@@ -79,7 +80,7 @@ func (h *Handler) Revise(c *gin.Context) {
 // GET /invoices
 func (h *Handler) List(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
-	invoices, nextCursor, err := h.service.List(shared.MustBusinessID(c), svcInvoice.ListFilter{
+	invoices, nextCursor, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).List(shared.MustBusinessID(c), svcInvoice.ListFilter{
 		Status:     c.Query("status"),
 		CustomerID: shared.QueryUUID(c, "customer_id"),
 		DateFrom:   shared.QueryTime(c, "date_from"),
@@ -100,7 +101,7 @@ func (h *Handler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	inv, err := h.service.Get(shared.MustBusinessID(c), id)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, err.Error())
@@ -120,7 +121,7 @@ func (h *Handler) GetPublic(c *gin.Context) {
 		return
 	}
 
-	inv, err := h.service.GetPublicByToken(token)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).GetPublicByToken(token)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, "invoice not found")
@@ -141,7 +142,7 @@ func (h *Handler) DownloadPublicPDF(c *gin.Context) {
 		return
 	}
 
-	pdfBytes, filename, err := h.service.BuildPDFForPublicToken(token)
+	pdfBytes, filename, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).BuildPDFForPublicToken(token)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, "invoice not found")
@@ -163,7 +164,7 @@ func (h *Handler) DownloadProtectedPDF(c *gin.Context) {
 		return
 	}
 
-	pdfBytes, filename, err := h.service.BuildPDFForProtectedInvoice(shared.MustBusinessID(c), id)
+	pdfBytes, filename, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).BuildPDFForProtectedInvoice(shared.MustBusinessID(c), id)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, err.Error())
@@ -184,7 +185,7 @@ func (h *Handler) Send(c *gin.Context) {
 	if !ok {
 		return
 	}
-	inv, err := h.service.Send(shared.MustBusinessID(c), id)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Send(shared.MustBusinessID(c), id)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -205,7 +206,7 @@ func (h *Handler) RecordPayment(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	inv, err := h.service.RecordPayment(shared.MustBusinessID(c), id, req.Amount)
+	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).RecordPayment(shared.MustBusinessID(c), id, shared.MustUserID(c), req.Amount)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -219,7 +220,7 @@ func (h *Handler) Cancel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.service.Cancel(shared.MustBusinessID(c), id); err != nil {
+	if err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Cancel(shared.MustBusinessID(c), id); err != nil {
 		response.Err(c, err)
 		return
 	}

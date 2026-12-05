@@ -1,16 +1,12 @@
-ARG GO_VERSION=1
-FROM golang:${GO_VERSION}-bookworm as builder
-
-WORKDIR /usr/src/app
+FROM golang:1.26.9-bookworm AS builder
+WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY . .
-RUN go build -v -o /run-app ./cmd/api
-
-
-FROM debian:bookworm
-
+RUN CGO_ENABLED=0 go build -trimpath -o /api ./cmd/api
+FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
-
-COPY --from=builder /run-app /usr/local/bin/
-CMD ["run-app"]
+COPY --from=builder /api /usr/local/bin/api
+USER 65532:65532
+EXPOSE 8080
+CMD ["api"]

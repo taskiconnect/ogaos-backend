@@ -9,6 +9,7 @@ import (
 
 	"ogaos-backend/internal/domain/models"
 	"ogaos-backend/internal/pkg/cursor"
+	salesvc "ogaos-backend/internal/service/sale"
 )
 
 type Service struct {
@@ -85,9 +86,11 @@ func (s *Service) Create(businessID, recordedBy uuid.UUID, req CreateRequest) (*
 
 	// Update customer's outstanding debt counter
 	if req.CustomerID != nil && req.Direction == models.DebtDirectionReceivable {
-		s.db.Model(&models.Customer{}).
+		if err := s.db.Model(&models.Customer{}).
 			Where("id = ?", *req.CustomerID).
-			UpdateColumn("outstanding_debt", gorm.Expr("outstanding_debt + ?", req.TotalAmount))
+			UpdateColumn("outstanding_debt", gorm.Expr("outstanding_debt + ?", req.TotalAmount)).Error; err != nil {
+			return nil, err
+		}
 	}
 
 	return &d, nil
@@ -157,10 +160,21 @@ func (s *Service) List(businessID uuid.UUID, filter ListFilter) ([]models.Debt, 
 }
 
 // RecordPayment applies a payment to a debt, recalculates status.
-func (s *Service) RecordPayment(businessID, debtID uuid.UUID, req RecordPaymentRequest) (*models.Debt, error) {
+func (s *Service) RecordPayment(businessID, debtID, recordedBy uuid.UUID, req RecordPaymentRequest) (*models.Debt, error) {
 	var d models.Debt
 	if err := s.db.Where("id = ? AND business_id = ?", debtID, businessID).First(&d).Error; err != nil {
 		return nil, errors.New("debt not found")
+	}
+
+	if req.Amount < 1 {
+		return nil, errors.New("payment must be positive")
+	}
+	if d.SaleID != nil {
+		_, err := salesvc.NewService(s.db, nil).RecordPayment(businessID, *d.SaleID, recordedBy, salesvc.RecordPaymentRequest{Amount: req.Amount, Note: req.Notes})
+		if err != nil {
+			return nil, err
+		}
+		return s.Get(businessID, debtID)
 	}
 
 	if d.Status == models.DebtStatusSettled {
@@ -184,9 +198,22 @@ func (s *Service) RecordPayment(businessID, debtID uuid.UUID, req RecordPaymentR
 
 	// Update customer outstanding debt counter for receivables
 	if d.CustomerID != nil && d.Direction == models.DebtDirectionReceivable {
-		s.db.Model(&models.Customer{}).
+		if err := s.db.Model(&models.Customer{}).
 			Where("id = ?", *d.CustomerID).
-			UpdateColumn("outstanding_debt", gorm.Expr("outstanding_debt - ?", req.Amount))
+			UpdateColumn("outstanding_debt", gorm.Expr("GREATEST(outstanding_debt - ?,0)", req.Amount)).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	kind := models.LedgerCredit
+	if d.Direction == models.DebtDirectionPayable {
+		kind = models.LedgerDebit
+	}
+	if err := s.db.Create(&models.LedgerEntry{BusinessID: businessID, Type: kind, SourceType: models.LedgerSourceDebtPayment, SourceID: d.ID, Amount: req.Amount, Description: "Debt payment", RecordedBy: recordedBy}).Error; err != nil {
+		return nil, err
+	}
+	if err := s.db.Create(&models.Payment{BusinessID: businessID, SourceType: "debt", SourceID: d.ID, Amount: req.Amount, Channel: "cash", Status: "successful", RecordedBy: recordedBy, PaidAt: time.Now().UTC()}).Error; err != nil {
+		return nil, err
 	}
 
 	return &d, nil
@@ -199,3 +226,6 @@ func (s *Service) MarkOverdue() error {
 		Where("due_date < ? AND status NOT IN ?", time.Now().UTC(), []string{models.DebtStatusSettled}).
 		Update("status", models.DebtStatusOverdue).Error
 }
+
+func (s *Service) Database() *gorm.DB          { return s.db }
+func (s *Service) WithDB(db *gorm.DB) *Service { copy := *s; copy.db = db; return &copy }

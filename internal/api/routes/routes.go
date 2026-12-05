@@ -1,11 +1,15 @@
 package routes
 
 import (
+	"ogaos-backend/internal/platform"
+	"time"
+
 	"github.com/gin-gonic/gin"
 	goredis "github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
 	handlerAdminAuth "ogaos-backend/internal/api/handlers/admin_auth"
+	handlerAdminBusiness "ogaos-backend/internal/api/handlers/admin_business"
 	handlerAuth "ogaos-backend/internal/api/handlers/auth"
 	handlerBusiness "ogaos-backend/internal/api/handlers/business"
 	handlerCoupon "ogaos-backend/internal/api/handlers/coupon"
@@ -50,13 +54,15 @@ func SetupAuthRoutes(
 	couponHandler *handlerCoupon.Handler,
 	subscriptionHandler *handlerSubscription.Handler,
 	adminAuthHandler *handlerAdminAuth.Handler,
+	adminBusinessHandler *handlerAdminBusiness.Handler,
 	publicHandler *handlerPublic.Handler,
 	payoutHandler *handlerPayout.Handler,
 ) {
 	userSecret := []byte(cfg.JWTSecret)
 	adminSecret := []byte(cfg.AdminJWTSecret)
 
-	r.Use(middleware.CORSMiddleware(cfg.AllowedOrigins))
+	_ = r.SetTrustedProxies(nil)
+	r.Use(middleware.CORSMiddleware(cfg.AllowedOrigins), middleware.RequestSafety(db))
 	r.GET("/health", healthHandler.Check)
 
 	webhooks := r.Group("/webhooks")
@@ -68,6 +74,7 @@ func SetupAuthRoutes(
 	v1 := r.Group("/api/v1")
 
 	authGroup := v1.Group("/auth")
+	authGroup.Use(middleware.SharedLimit(db, "auth", 20, time.Minute))
 	{
 		authGroup.POST("/register",
 			middleware.UserRegisterRateLimiter(redisClient),
@@ -86,6 +93,14 @@ func SetupAuthRoutes(
 		authGroup.POST("/resend-verification",
 			middleware.UserResendVerificationRateLimiter(redisClient),
 			authHandler.ResendVerification,
+		)
+		authGroup.POST("/forgot-password",
+			middleware.PasswordResetRateLimiter(db, "forgot", 10, 3, 15*time.Minute),
+			authHandler.ForgotPassword,
+		)
+		authGroup.POST("/reset-password",
+			middleware.PasswordResetRateLimiter(db, "reset", 20, 0, 15*time.Minute),
+			authHandler.ResetPassword,
 		)
 	}
 
@@ -127,7 +142,7 @@ func SetupAuthRoutes(
 	}
 
 	protected := v1.Group("")
-	protected.Use(middleware.AuthMiddleware(userSecret))
+	protected.Use(middleware.AuthMiddleware(userSecret), middleware.ActiveAccount(db, false), middleware.SharedLimit(db, "user", 180, time.Minute), middleware.DurableWrites(db))
 
 	protected.GET("/auth/me", authHandler.WhoAmI)
 
@@ -303,6 +318,7 @@ func SetupAuthRoutes(
 	}
 
 	adminAuthGroup := v1.Group("/admin/auth")
+	adminAuthGroup.Use(middleware.SharedLimit(db, "admin-auth", 10, time.Minute))
 	{
 		adminAuthGroup.POST("/login",
 			middleware.AdminLoginRateLimiter(redisClient),
@@ -322,7 +338,8 @@ func SetupAuthRoutes(
 	}
 
 	admin := v1.Group("/admin")
-	admin.Use(middleware.AdminAuthMiddleware(adminSecret))
+	admin.Use(middleware.AdminAuthMiddleware(adminSecret), middleware.ActiveAccount(db, true), middleware.SharedLimit(db, "admin", 120, time.Minute), middleware.DurableWrites(db))
+	platform.Register(db, protected, admin)
 	{
 		admin.GET("/me", adminAuthHandler.WhoAmI)
 		admin.GET("/dashboard", func(c *gin.Context) {
@@ -395,9 +412,45 @@ func SetupAuthRoutes(
 				couponHandler.Delete,
 			)
 		}
+
+		businesses := admin.Group("/businesses")
+		{
+			businesses.GET("",
+				middleware.RequireAdminRole(
+					middleware.AdminRoleSuperAdmin,
+					middleware.AdminRoleSupport,
+					middleware.AdminRoleFinance,
+				),
+				adminBusinessHandler.List,
+			)
+			businesses.GET("/:id",
+				middleware.RequireAdminRole(
+					middleware.AdminRoleSuperAdmin,
+					middleware.AdminRoleSupport,
+					middleware.AdminRoleFinance,
+				),
+				adminBusinessHandler.Get,
+			)
+			businesses.PATCH("/:id/verify",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleSupport),
+				adminBusinessHandler.SetVerified,
+			)
+			businesses.POST("/:id/subscription/comp",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleFinance),
+				adminBusinessHandler.CompSubscription,
+			)
+			businesses.POST("/:id/subscription/extend",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleFinance),
+				adminBusinessHandler.ExtendSubscription,
+			)
+			businesses.POST("/:id/subscription/cancel",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleFinance),
+				adminBusinessHandler.CancelSubscription,
+			)
+		}
 	}
 }
 
 func placeholderOK(c *gin.Context) {
-	c.JSON(200, gin.H{"success": true, "data": nil, "message": "not yet implemented"})
+	c.JSON(501, gin.H{"success": false, "message": "not yet implemented"})
 }

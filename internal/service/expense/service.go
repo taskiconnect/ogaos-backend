@@ -260,3 +260,6 @@ func (s *Service) MonthlySummary(businessID uuid.UUID, year, month int) (Monthly
 
 	return result, nil
 }
+
+func (s *Service) Database() *gorm.DB          { return s.db }
+func (s *Service) WithDB(db *gorm.DB) *Service { copy := *s; copy.db = db; return &copy }

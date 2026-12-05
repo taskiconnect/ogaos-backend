@@ -2,6 +2,7 @@ package product
 
 import (
 	"io"
+	"ogaos-backend/internal/pkg/requestdb"
 
 	"github.com/gin-gonic/gin"
 
@@ -30,7 +31,7 @@ func (h *Handler) Create(c *gin.Context) {
 
 	idempotencyKey := c.GetHeader("X-Idempotency-Key")
 
-	p, err := h.service.Create(shared.MustBusinessID(c), req, idempotencyKey)
+	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), req, idempotencyKey)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -41,7 +42,7 @@ func (h *Handler) Create(c *gin.Context) {
 // GET /products
 func (h *Handler) List(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
-	products, nextCursor, err := h.service.List(shared.MustBusinessID(c), svcProduct.ListFilter{
+	products, nextCursor, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).List(shared.MustBusinessID(c), svcProduct.ListFilter{
 		StoreID:  shared.QueryUUID(c, "store_id"),
 		Type:     c.Query("type"),
 		Search:   c.Query("search"),
@@ -62,7 +63,7 @@ func (h *Handler) Get(c *gin.Context) {
 	if !ok {
 		return
 	}
-	p, err := h.service.Get(shared.MustBusinessID(c), id)
+	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		response.NotFound(c, err.Error())
 		return
@@ -81,7 +82,7 @@ func (h *Handler) Update(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	p, err := h.service.Update(shared.MustBusinessID(c), id, req)
+	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -95,7 +96,7 @@ func (h *Handler) Delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.service.Delete(shared.MustBusinessID(c), id); err != nil {
+	if err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Delete(shared.MustBusinessID(c), id); err != nil {
 		response.Err(c, err)
 		return
 	}
@@ -113,7 +114,7 @@ func (h *Handler) AdjustStock(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	p, err := h.service.AdjustStock(shared.MustBusinessID(c), id, req)
+	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).AdjustStock(shared.MustBusinessID(c), id, req)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -143,7 +144,7 @@ func (h *Handler) UploadImage(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	if err := h.service.UpdateImage(shared.MustBusinessID(c), id, result.URL); err != nil {
+	if err := h.service.WithDB(requestdb.Get(c, h.service.Database())).UpdateImage(shared.MustBusinessID(c), id, result.URL); err != nil {
 		response.InternalError(c, err.Error())
 		return
 	}
@@ -157,7 +158,7 @@ func (h *Handler) Scan(c *gin.Context) {
 		response.BadRequest(c, "barcode query parameter is required")
 		return
 	}
-	p, err := h.service.GetByBarcode(shared.MustBusinessID(c), barcode)
+	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).GetByBarcode(shared.MustBusinessID(c), barcode)
 	if err != nil {
 		response.NotFound(c, err.Error())
 		return
@@ -167,7 +168,7 @@ func (h *Handler) Scan(c *gin.Context) {
 
 // GET /products/inventory?store_id=xxx
 func (h *Handler) Inventory(c *gin.Context) {
-	products, err := h.service.ListForFrontStore(shared.MustBusinessID(c), shared.QueryUUID(c, "store_id"))
+	products, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).ListForFrontStore(shared.MustBusinessID(c), shared.QueryUUID(c, "store_id"))
 	if err != nil {
 		response.InternalError(c, err.Error())
 		return

@@ -78,13 +78,16 @@ type SubscriptionData struct {
 // Paystack signs every webhook with HMAC-SHA512 using your secret key.
 // Always call this before processing any webhook payload.
 func VerifySignature(r *http.Request, secretKey string) ([]byte, error) {
+	if secretKey == "" {
+		return nil, errors.New("webhook signing secret is not configured")
+	}
 	signature := r.Header.Get("X-Paystack-Signature")
 	if signature == "" {
 		return nil, errors.New("paystack webhook: missing X-Paystack-Signature header")
 	}
 
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
+	body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+	if err != nil || len(body) > 1<<20 {
 		return nil, errors.New("paystack webhook: failed to read request body")
 	}
 

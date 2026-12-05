@@ -22,7 +22,8 @@ func InitDB() {
 	}
 
 	gormConfig := &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Warn),
+		Logger:  gormlogger.Default.LogMode(gormlogger.Warn),
+		NowFunc: func() time.Time { return time.Now().UTC() },
 	}
 
 	database, err := gorm.Open(postgres.Open(dsn), gormConfig)
@@ -36,8 +37,8 @@ func InitDB() {
 	}
 
 	// Connection pool tuning
-	sqlDB.SetMaxIdleConns(10)
-	sqlDB.SetMaxOpenConns(100)
+	sqlDB.SetMaxIdleConns(3)
+	sqlDB.SetMaxOpenConns(15)
 	sqlDB.SetConnMaxLifetime(1 * time.Hour)
 	sqlDB.SetConnMaxIdleTime(30 * time.Minute)
 

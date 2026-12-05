@@ -83,11 +83,16 @@ func (s *Sale) CalculateVAT() {
 		s.VATAmount = 0
 		return
 	}
+	// NOTE: SubTotal already has every item's per-item Discount subtracted out
+	// (see service.go Create(), where lineTotal := unit_price*qty - item.Discount
+	// is what gets summed into SubTotal). DiscountAmount here is a rollup/display
+	// field for reporting purposes, not a second discount to apply — subtracting
+	// it again double-discounts the sale. Do not reintroduce "s.SubTotal-s.DiscountAmount".
 	if s.VATInclusive {
-		base := float64(s.SubTotal-s.DiscountAmount) / (1 + s.VATRate/100)
-		s.VATAmount = int64(float64(s.SubTotal-s.DiscountAmount) - base)
+		base := float64(s.SubTotal) / (1 + s.VATRate/100)
+		s.VATAmount = int64(float64(s.SubTotal) - base)
 	} else {
-		s.VATAmount = int64(float64(s.SubTotal-s.DiscountAmount) * s.VATRate / 100)
+		s.VATAmount = int64(float64(s.SubTotal) * s.VATRate / 100)
 	}
 }
 
@@ -96,13 +101,18 @@ func (s *Sale) CalculateWHT() {
 		s.WHTAmount = 0
 		return
 	}
-	s.WHTAmount = int64(float64(s.SubTotal-s.DiscountAmount) * s.WHTRate / 100)
+	// SubTotal is already net of item-level discounts — see note in CalculateVAT.
+	s.WHTAmount = int64(float64(s.SubTotal) * s.WHTRate / 100)
 }
 
 func (s *Sale) CalculateTotal() {
 	s.CalculateVAT()
 	s.CalculateWHT()
-	net := s.SubTotal - s.DiscountAmount
+	// SubTotal already reflects all item-level discounts (see note in
+	// CalculateVAT above), so DiscountAmount is NOT subtracted again here.
+	// It remains stored purely for reporting/display (e.g. receipts showing
+	// "You saved ₦X").
+	net := s.SubTotal
 	if !s.VATInclusive {
 		net += s.VATAmount
 	}

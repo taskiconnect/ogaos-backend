@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 const resendAPI = "https://api.resend.com/emails"
@@ -33,28 +35,32 @@ type Attachment struct {
 	ContentType string
 }
 
-func send(to, subject, html string, attachments ...Attachment) error {
+func send(to, subject, bodyHTML string, attachments ...Attachment) error {
+	return sendWithKey(to, subject, bodyHTML, "", attachments...)
+}
+func SendMessage(to, subject, bodyHTML, key string, attachments ...Attachment) error {
+	return sendWithKey(to, subject, bodyHTML, key, attachments...)
+}
+func sendWithKey(to, subject, bodyHTML, key string, attachments ...Attachment) error {
 	// TEMPORARY DEBUG LINE — remove once we confirm this function is reached
 	// and that logs are actually visible in `fly logs`.
-	fmt.Println("🚨 SEND FUNCTION CALLED FOR:", to)
 
 	apiKey := os.Getenv("RESEND_API_KEY")
 	if apiKey == "" {
-		fmt.Println("🚨 RESEND_API_KEY is not set — email not sent")
 		log.Println("[EMAIL] RESEND_API_KEY is not set — email not sent")
-		return nil
+		return fmt.Errorf("email delivery is not configured")
 	}
 
 	fromEmail := os.Getenv("EMAIL_FROM")
 	if fromEmail == "" {
-		fromEmail = "hello@taskiconnect.com"
+		return fmt.Errorf("EMAIL_FROM is required")
 	}
 
 	payload := resendPayload{
 		From:    fromEmail,
 		To:      []string{to},
 		Subject: subject,
-		HTML:    html,
+		HTML:    Layout(subject, bodyHTML),
 	}
 
 	if len(attachments) > 0 {
@@ -78,33 +84,31 @@ func send(to, subject, html string, attachments ...Attachment) error {
 
 	body, err := json.Marshal(payload)
 	if err != nil {
-		fmt.Println("🚨 marshal error:", err)
 		return fmt.Errorf("failed to marshal email payload: %w", err)
 	}
 
 	req, err := http.NewRequest("POST", resendAPI, bytes.NewBuffer(body))
 	if err != nil {
-		fmt.Println("🚨 request creation error:", err)
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
-		fmt.Println("🚨 http request error:", err)
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 	defer resp.Body.Close()
-
-	fmt.Println("🚨 Resend responded with status:", resp.StatusCode)
 
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("resend API error: status %d", resp.StatusCode)
 	}
 
-	log.Printf("[EMAIL] Sent '%s' to %s", subject, to)
+	log.Print("[EMAIL] Provider accepted email")
 	return nil
 }
 
@@ -112,6 +116,8 @@ func send(to, subject, html string, attachments ...Attachment) error {
 
 // SendVerificationEmail sends an account verification email to a new business owner.
 func SendVerificationEmail(to, token, frontendURL, businessName string) {
+	businessName = html.EscapeString(businessName)
+
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", strings.TrimRight(frontendURL, "/"), token)
 	html := fmt.Sprintf(`
 		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -134,6 +140,8 @@ func SendVerificationEmail(to, token, frontendURL, businessName string) {
 
 // SendStaffInvitationEmail sends an invitation email to a new staff member.
 func SendStaffInvitationEmail(to, token, frontendURL, businessName string) {
+	businessName = html.EscapeString(businessName)
+
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", strings.TrimRight(frontendURL, "/"), token)
 	html := fmt.Sprintf(`
 		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -184,6 +192,8 @@ func SendAssessmentLink(to, applicantName, jobTitle, businessName, assessmentURL
 
 // SendAssessmentResult notifies an applicant of their pass/fail outcome.
 func SendAssessmentResult(to, applicantName, jobTitle, businessName string, passed bool) {
+	businessName = html.EscapeString(businessName)
+
 	var subject, heading, detail string
 
 	if passed {
@@ -276,6 +286,9 @@ func SendInvoice(
 	pdf []byte,
 	pdfFilename string,
 ) {
+	customerName = html.EscapeString(customerName)
+	businessName = html.EscapeString(businessName)
+
 	subject := fmt.Sprintf("Invoice %s from %s", invoiceNumber, businessName)
 
 	html := fmt.Sprintf(`
@@ -454,4 +467,16 @@ func formatKobo(kobo int64) string {
 	naira := kobo / 100
 	rem := kobo % 100
 	return fmt.Sprintf("₦%d.%02d", naira, rem)
+}
+func Layout(subject, body string) string {
+	lower := strings.ToLower(body)
+	if i := strings.Index(lower, "<body"); i >= 0 {
+		if j := strings.Index(lower[i:], ">"); j >= 0 {
+			body = body[i+j+1:]
+			if k := strings.Index(strings.ToLower(body), "</body>"); k >= 0 {
+				body = body[:k]
+			}
+		}
+	}
+	return `<!doctype html><html><body style="margin:0;background:#eef2f6;color:#182337;font:16px Arial,sans-serif"><table role="presentation" width="100%"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" style="max-width:640px;background:white;border-radius:16px;overflow:hidden"><tr><td style="padding:28px;background:#102d4f;color:white"><b style="font-size:26px">OgaOS</b><div style="margin-top:12px">` + html.EscapeString(subject) + `</div></td></tr><tr><td style="padding:28px;line-height:1.7">` + body + `</td></tr><tr><td style="padding:20px 28px;background:#f4f7fb;color:#64748b;font-size:12px">OgaOS · Your business, organised.<br>Open your dashboard for account updates and support.</td></tr></table></td></tr></table></body></html>`
 }
