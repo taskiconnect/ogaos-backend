@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"ogaos-backend/internal/pkg/email"
 	"ogaos-backend/internal/pkg/requestdb"
 	"strings"
 )
@@ -17,11 +18,21 @@ type messageRequest struct {
 	Document Document    `json:"document"`
 	UserIDs  []uuid.UUID `json:"user_ids"`
 	All      bool        `json:"all"`
+	// Audience: selected (UserIDs), all, owners, expiring, grace, expired,
+	// free or plan:<code>. Older screens send All instead.
+	Audience string `json:"audience"`
 	// Channels. InApp defaults to true when omitted (older admin screens).
 	InApp        *bool  `json:"in_app"`
 	Popup        bool   `json:"popup"` // in-app message also opens as a pop-up
 	Email        bool   `json:"email"`
 	Confirmation string `json:"confirmation"`
+	// Design: small label above the headline, a button, and the address the
+	// email comes from.
+	Label       string     `json:"label"`
+	ButtonLabel string     `json:"button_label"`
+	ButtonURL   string     `json:"button_url"`
+	Sender      string     `json:"sender"`
+	TemplateID  *uuid.UUID `json:"template_id"`
 }
 
 func (r *messageRequest) normalise() error {
@@ -35,7 +46,28 @@ func (r *messageRequest) normalise() error {
 	if !*r.InApp && !r.Email {
 		return fmt.Errorf("Choose how to send this message: in the app, by email, or both")
 	}
+	if r.Audience == "" {
+		r.Audience = "selected"
+		if r.All {
+			r.Audience = "all"
+		}
+	}
+	if !validAudience(r.Audience) {
+		return fmt.Errorf("Choose who should receive this message")
+	}
+	if r.Audience != "selected" {
+		r.UserIDs = nil
+	}
+	c := r.content()
+	if err := c.check(); err != nil {
+		return err
+	}
+	r.Subject, r.Label, r.ButtonLabel, r.ButtonURL, r.Sender = c.Subject, c.Label, c.ButtonLabel, c.ButtonURL, c.Sender
 	return nil
+}
+
+func (r messageRequest) content() content {
+	return content{Label: r.Label, Subject: r.Subject, Document: r.Document, ButtonLabel: r.ButtonLabel, ButtonURL: r.ButtonURL, Sender: r.Sender}
 }
 
 type recipient struct {
@@ -53,26 +85,14 @@ func adminAllowed(c *gin.Context) bool {
 	}
 	return true
 }
-func recipients(db *gorm.DB, r messageRequest) ([]recipient, error) {
-	q := db.Table("users").Where("is_active=true")
-	if !r.All {
-		if len(r.UserIDs) == 0 || len(r.UserIDs) > 1000 {
-			return nil, fmt.Errorf("Select 1 to 1000 users")
-		}
-		q = q.Where("id IN ?", r.UserIDs)
-	}
-	var users []recipient
-	err := q.Select("id,email,first_name,last_name").Order("id").Limit(10001).Find(&users).Error
-	if len(users) > 10000 {
-		return nil, fmt.Errorf("Audience exceeds 10000; select a smaller group")
-	}
-	return users, err
+func recipients(db *gorm.DB, r messageRequest) ([]profile, error) {
+	return profilesFor(db, r.Audience, r.UserIDs)
 }
-func digest(r messageRequest, users []recipient) string {
+func digest(r messageRequest, users []profile) string {
 	r.Confirmation = ""
 	data, _ := json.Marshal(struct {
 		Request    messageRequest
-		Recipients []recipient
+		Recipients []profile
 	}{r, users})
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
@@ -106,24 +126,32 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			c.JSON(400, gin.H{"message": err.Error()})
 			return
 		}
-		if _, err := Render(r.Document); err != nil {
-			c.JSON(400, gin.H{"message": err.Error()})
-			return
-		}
 		users, err := recipients(requestdb.Get(c, db), r)
 		if err != nil {
 			c.JSON(400, gin.H{"message": err.Error()})
 			return
 		}
-		c.JSON(200, gin.H{"data": gin.H{"count": len(users), "confirmation": digest(r, users)}})
+		// A sample email, filled in for the first person, so the admin sees
+		// exactly what will arrive.
+		sample := profile{FirstName: "Chinedu", BusinessName: "Your business", PlanName: "Pro", PlanPrice: 450000}
+		if len(users) > 0 {
+			sample = users[0]
+		}
+		one := r.content().forPerson(sample)
+		body, _ := one.emailBody()
+		c.JSON(200, gin.H{"data": gin.H{
+			"count": len(users), "confirmation": digest(r, users),
+			"sample": gin.H{"email": sample.Email, "subject": one.Subject, "from": email.From(email.Sender(r.Sender)),
+				"html": email.Layout(one.Subject, body, email.Sender(r.Sender))},
+		}})
 	})
 	admin.POST("/messages", func(c *gin.Context) {
 		if !adminAllowed(c) {
 			return
 		}
 		var r messageRequest
-		if c.ShouldBindJSON(&r) != nil || len(strings.TrimSpace(r.Subject)) == 0 || len(r.Subject) > 160 {
-			c.JSON(400, gin.H{"message": "Subject must contain 1 to 160 bytes"})
+		if c.ShouldBindJSON(&r) != nil {
+			c.JSON(400, gin.H{"message": "Invalid request"})
 			return
 		}
 		if err := r.normalise(); err != nil {
@@ -146,8 +174,10 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			return
 		}
 		id := uuid.New()
-		err = tx.Exec("INSERT INTO platform_messages(id,admin_id,subject,document,html,in_app,popup,email,recipient_count) VALUES(?,?,?,?::jsonb,?,?,?,?,?)",
-			id, c.MustGet("admin_id"), r.Subject, documentJSON(r.Document), html, *r.InApp, r.Popup, r.Email, len(users)).Error
+		err = tx.Exec(`INSERT INTO platform_messages(id,admin_id,subject,document,html,in_app,popup,email,recipient_count,sender,label,button_label,button_url,audience,template_id)
+			VALUES(?,?,?,?::jsonb,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, c.MustGet("admin_id"), r.Subject, documentJSON(r.Document), html, *r.InApp, r.Popup, r.Email, len(users),
+			r.Sender, r.Label, r.ButtonLabel, r.ButtonURL, r.Audience, r.TemplateID).Error
 		ids := make([]uuid.UUID, len(users))
 		for i, u := range users {
 			ids[i] = u.ID
@@ -156,7 +186,7 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			err = tx.Exec("INSERT INTO message_deliveries(message_id,user_id) SELECT ?,id FROM users WHERE id IN ?", id, ids).Error
 		}
 		if err == nil && r.Email {
-			err = tx.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html) SELECT ? || id::text,email,?,? FROM users WHERE id IN ? ON CONFLICT(dedup_key) DO NOTHING", "message:"+id.String()+":", r.Subject, html, ids).Error
+			err = enqueuePersonal(tx, "message:"+id.String()+":", r.content(), users)
 		}
 
 		if err != nil {
@@ -170,7 +200,7 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			return
 		}
 		var rows []map[string]interface{}
-		err := db.Raw(`SELECT m.id,m.subject,m.created_at,m.in_app,m.popup,m.email,m.recipient_count recipients,count(d.read_at) read_count FROM platform_messages m LEFT JOIN message_deliveries d ON d.message_id=m.id GROUP BY m.id ORDER BY m.created_at DESC LIMIT 100`).Scan(&rows).Error
+		err := db.Raw(`SELECT m.id,m.subject,m.created_at,m.in_app,m.popup,m.email,m.sender,m.audience,m.recipient_count recipients,count(d.read_at) read_count FROM platform_messages m LEFT JOIN message_deliveries d ON d.message_id=m.id GROUP BY m.id ORDER BY m.created_at DESC LIMIT 100`).Scan(&rows).Error
 		if err != nil {
 			c.JSON(503, gin.H{"message": "History unavailable"})
 			return
@@ -179,18 +209,44 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 	})
 	user.GET("/messages", func(c *gin.Context) {
 		type row struct {
-			ID        uuid.UUID       `json:"id"`
-			Subject   string          `json:"subject"`
-			Document  json.RawMessage `json:"document"`
-			CreatedAt string          `json:"created_at"`
-			ReadAt    *string         `json:"read_at"`
-			Popup     bool            `json:"popup"`
+			ID          uuid.UUID `json:"id"`
+			Subject     string    `json:"subject"`
+			DocumentRaw string    `json:"-" gorm:"column:document"`
+			Document    Document  `json:"document" gorm:"-"`
+			CreatedAt   string    `json:"created_at"`
+			ReadAt      *string   `json:"read_at"`
+			Popup       bool      `json:"popup"`
+			Label       string    `json:"label"`
+			ButtonLabel string    `json:"button_label"`
+			ButtonURL   string    `json:"button_url"`
 		}
 		var rows []row
-		err := db.Raw(`SELECT m.id,m.subject,m.document,m.created_at::text,d.read_at::text,m.popup FROM message_deliveries d JOIN platform_messages m ON m.id=d.message_id WHERE d.user_id=? ORDER BY m.created_at DESC LIMIT 100`, c.MustGet("user_id")).Scan(&rows).Error
+		userID := c.MustGet("user_id")
+		err := db.Raw(`SELECT m.id,m.subject,m.document::text AS document,m.created_at::text,d.read_at::text,m.popup,m.label,m.button_label,m.button_url FROM message_deliveries d JOIN platform_messages m ON m.id=d.message_id WHERE d.user_id=? ORDER BY m.created_at DESC LIMIT 100`, userID).Scan(&rows).Error
 		if err != nil {
 			c.JSON(503, gin.H{"message": "Inbox unavailable"})
 			return
+		}
+		// Placeholders such as {{first_name}} are filled in for the reader.
+		var me *profile
+		for i := range rows {
+			if err := json.Unmarshal([]byte(rows[i].DocumentRaw), &rows[i].Document); err != nil {
+				rows[i].Document = Document{}
+			}
+			raw := rows[i].Subject + rows[i].DocumentRaw + rows[i].Label + rows[i].ButtonLabel
+			if strings.Contains(raw, "{{") {
+				if me == nil {
+					p := profile{}
+					if id, ok := userID.(uuid.UUID); ok {
+						p, _ = profileOf(db, id)
+					}
+					me = &p
+				}
+				one := content{Label: rows[i].Label, Subject: rows[i].Subject, Document: rows[i].Document,
+					ButtonLabel: rows[i].ButtonLabel, ButtonURL: rows[i].ButtonURL}.forPerson(*me)
+				rows[i].Subject, rows[i].Label, rows[i].ButtonLabel, rows[i].Document = one.Subject, one.Label, one.ButtonLabel, one.Document
+			}
+			rows[i].ButtonURL, _ = buttonLink(rows[i].ButtonURL)
 		}
 		c.JSON(200, gin.H{"data": rows})
 	})
@@ -215,4 +271,5 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 		c.JSON(503, gin.H{"message": "SMS and WhatsApp reminders are currently disabled"})
 	})
 	registerAccounts(db, admin)
+	registerTemplates(db, admin)
 }

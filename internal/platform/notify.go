@@ -3,6 +3,8 @@ package platform
 import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	"ogaos-backend/internal/pkg/email"
 )
 
 // Notify sends one system notice to a user: an in-app message, plus an email
@@ -36,5 +38,5 @@ func Notify(tx *gorm.DB, key string, userID *uuid.UUID, emailTo, subject string,
 	if emailTo == "" {
 		return true, tx.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html,status) VALUES(?,'',?,?,'skipped') ON CONFLICT(dedup_key) DO NOTHING", key, subject, html).Error
 	}
-	return true, enqueue(tx, key, emailTo, subject, html)
+	return true, enqueue(tx, key, emailTo, subject, email.Intro("", subject)+html)
 }

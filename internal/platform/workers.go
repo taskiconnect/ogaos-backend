@@ -15,17 +15,59 @@ import (
 )
 
 func enqueue(tx *gorm.DB, key, to, subject, html string) error {
-	return tx.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html) VALUES(?,?,?,?) ON CONFLICT(dedup_key) DO NOTHING", key, to, subject, html).Error
+	return enqueueFrom(tx, email.SenderForKey(key), key, to, subject, html)
+}
+
+func enqueueFrom(tx *gorm.DB, from email.Sender, key, to, subject, html string) error {
+	return tx.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html,sender) VALUES(?,?,?,?,?) ON CONFLICT(dedup_key) DO NOTHING", key, to, subject, html, string(from)).Error
+}
+
+// enqueuePersonal queues one email per person, each filled in with their own
+// name, business and plan. keyPrefix + user ID keeps each one unique.
+func enqueuePersonal(tx *gorm.DB, keyPrefix string, c content, people []profile) error {
+	const batch = 200
+	for start := 0; start < len(people); start += batch {
+		end := min(start+batch, len(people))
+		var sql strings.Builder
+		sql.WriteString("INSERT INTO email_outbox(dedup_key,recipient,subject,html,sender) VALUES ")
+		args := make([]any, 0, (end-start)*5)
+		n := 0
+		for _, p := range people[start:end] {
+			if strings.TrimSpace(p.Email) == "" {
+				continue
+			}
+			one := c.forPerson(p)
+			body, err := one.emailBody()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				sql.WriteString(",")
+			}
+			sql.WriteString("(?,?,?,?,?)")
+			args = append(args, keyPrefix+p.ID.String(), p.Email, one.Subject, body, c.Sender)
+			n++
+		}
+		if n == 0 {
+			continue
+		}
+		sql.WriteString(" ON CONFLICT(dedup_key) DO NOTHING")
+		if err := tx.Exec(sql.String(), args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Only provider email delivery needs a short polling interval; expiry runs daily.
 func EmailBatch(db *gorm.DB) {
-	if os.Getenv("RESEND_API_KEY") == "" || os.Getenv("EMAIL_FROM") == "" {
+	if os.Getenv("RESEND_API_KEY") == "" || !email.Configured() {
 		return
 	}
 	_ = db.Exec("UPDATE email_outbox SET status='failed' WHERE status IN ('pending','processing') AND created_at<=now()-interval '23 hours'").Error
 	type job struct {
 		DedupKey                 string
+		Sender                   string
 		Attachments              json.RawMessage
 		ID                       uuid.UUID
 		Recipient, Subject, HTML string
@@ -41,7 +83,11 @@ func EmailBatch(db *gorm.DB) {
 		var attachments []email.Attachment
 		err := json.Unmarshal(j.Attachments, &attachments)
 		if err == nil {
-			err = email.SendMessage(j.Recipient, j.Subject, j.HTML, j.ID.String(), attachments...)
+			from := email.Sender(j.Sender)
+			if !email.ValidSender(j.Sender) {
+				from = email.SenderForKey(j.DedupKey)
+			}
+			err = email.SendMessage(from, j.Recipient, j.Subject, j.HTML, j.ID.String(), attachments...)
 		}
 		status := "accepted"
 		if err != nil {
@@ -132,6 +178,12 @@ func Daily(db *gorm.DB) error {
 			if err := tx.Table("users").Joins("JOIN business_users bu ON bu.user_id=users.id").Where("bu.business_id=? AND bu.role='owner' AND bu.is_active=true AND users.is_active=true", s.BusinessID).Select("users.id,users.email").Find(&owners).Error; err != nil {
 				return err
 			}
+			// The notice uses the matching template from Admin → Messages when
+			// it exists, so admins can change the wording without a release.
+			tpl, err := TemplateByKey(tx, map[string]string{"soon": "subscription_expiring", "grace": "subscription_grace", "expired": "subscription_expired"}[phase])
+			if err != nil {
+				return err
+			}
 			for _, u := range owners {
 				key := fmt.Sprintf("subscription:%s:%v:%t:%s", s.ID, s.CurrentPeriodEnd, expired, u.ID)
 				if phase == "grace" { // new notice type; older keys keep their format so nothing is re-sent
@@ -144,16 +196,33 @@ func Daily(db *gorm.DB) error {
 				if count > 0 {
 					continue
 				}
-				doc := Document{{Kind: "paragraph", Runs: []Run{{Text: body}}}}
-				html, _ := Render(doc)
+				one := personal{Subject: subject, Document: Document{{Kind: "paragraph", Runs: []Run{{Text: body}}}}}
+				from := email.Support
+				if tpl != nil {
+					p, err := profileOf(tx, u.ID)
+					if err != nil {
+						return err
+					}
+					one = tpl.content.forPerson(p)
+					from = email.Sender(tpl.Sender)
+				}
+				html, err := Render(one.Document)
+				if err != nil {
+					return err
+				}
+				mail, err := one.emailBody()
+				if err != nil {
+					return err
+				}
 				id := uuid.New()
-				if err := tx.Exec("INSERT INTO platform_messages(id,subject,document,html) VALUES(?,?,?::jsonb,?)", id, subject, documentJSON(doc), html).Error; err != nil {
+				if err := tx.Exec("INSERT INTO platform_messages(id,subject,document,html,sender,label,button_label,button_url) VALUES(?,?,?::jsonb,?,?,?,?,?)",
+					id, one.Subject, documentJSON(one.Document), html, string(from), one.Label, one.ButtonLabel, one.ButtonURL).Error; err != nil {
 					return err
 				}
 				if err := tx.Exec("INSERT INTO message_deliveries(message_id,user_id) VALUES(?,?)", id, u.ID).Error; err != nil {
 					return err
 				}
-				if err := enqueue(tx, key, u.Email, subject, html); err != nil {
+				if err := enqueueFrom(tx, from, key, u.Email, one.Subject, mail); err != nil {
 					return err
 				}
 			}

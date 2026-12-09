@@ -35,23 +35,31 @@ type Attachment struct {
 	ContentType string
 }
 
+// send delivers automatic mail from the do-not-reply address.
 func send(to, subject, bodyHTML string, attachments ...Attachment) error {
-	return sendWithKey(to, subject, bodyHTML, "", attachments...)
+	return sendWithKey(NoReply, to, subject, bodyHTML, "", attachments...)
 }
-func SendMessage(to, subject, bodyHTML, key string, attachments ...Attachment) error {
-	return sendWithKey(to, subject, bodyHTML, key, attachments...)
-}
-func sendWithKey(to, subject, bodyHTML, key string, attachments ...Attachment) error {
-	// TEMPORARY DEBUG LINE — remove once we confirm this function is reached
-	// and that logs are actually visible in `fly logs`.
 
+// sendFrom delivers mail from a chosen address.
+func sendFrom(from Sender, to, subject, bodyHTML string, attachments ...Attachment) error {
+	return sendWithKey(from, to, subject, bodyHTML, "", attachments...)
+}
+
+// SendMessage delivers one outbox email. key makes the provider call idempotent.
+func SendMessage(from Sender, to, subject, bodyHTML, key string, attachments ...Attachment) error {
+	return sendWithKey(from, to, subject, bodyHTML, key, attachments...)
+}
+func sendWithKey(sender Sender, to, subject, bodyHTML, key string, attachments ...Attachment) error {
 	apiKey := os.Getenv("RESEND_API_KEY")
 	if apiKey == "" {
 		log.Println("[EMAIL] RESEND_API_KEY is not set — email not sent")
 		return fmt.Errorf("email delivery is not configured")
 	}
 
-	fromEmail := os.Getenv("EMAIL_FROM")
+	if !ValidSender(string(sender)) {
+		sender = NoReply
+	}
+	fromEmail := From(sender)
 	if fromEmail == "" {
 		return fmt.Errorf("EMAIL_FROM is required")
 	}
@@ -60,7 +68,7 @@ func sendWithKey(to, subject, bodyHTML, key string, attachments ...Attachment) e
 		From:    fromEmail,
 		To:      []string{to},
 		Subject: subject,
-		HTML:    Layout(subject, bodyHTML),
+		HTML:    Layout(subject, bodyHTML, sender),
 	}
 
 	if len(attachments) > 0 {
@@ -120,11 +128,11 @@ func SendVerificationEmail(to, token, frontendURL, businessName string) {
 
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", strings.TrimRight(frontendURL, "/"), token)
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-			<h2>Welcome to OgaOs, %s!</h2>
+		<div style="max-width: 600px; margin: 0 auto;">
+			<h2>Welcome to OgaOS, %s!</h2>
 			<p>Please verify your email address to activate your account.</p>
 			<p>
-				<a href="%s" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Verify Email</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Verify Email</a>
 			</p>
 			<p>Or copy this link into your browser:</p>
 			<p>%s</p>
@@ -133,7 +141,7 @@ func SendVerificationEmail(to, token, frontendURL, businessName string) {
 		</div>
 	`, businessName, link, link)
 
-	if err := send(to, "Verify your OgaOs account", html); err != nil {
+	if err := send(to, "Verify your OgaOS account", html); err != nil {
 		log.Printf("[EMAIL ERROR] SendVerificationEmail to %s: %v", to, err)
 	}
 }
@@ -144,11 +152,11 @@ func SendStaffInvitationEmail(to, token, frontendURL, businessName string) {
 
 	link := fmt.Sprintf("%s/auth/verify-email?token=%s", strings.TrimRight(frontendURL, "/"), token)
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-			<h2>You've been invited to join %s on OgaOs</h2>
+		<div style="max-width: 600px; margin: 0 auto;">
+			<h2>You've been invited to join %s on OgaOS</h2>
 			<p>Your employer has created an account for you. Click below to verify your email and get started.</p>
 			<p>
-				<a href="%s" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Accept Invitation</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Accept Invitation</a>
 			</p>
 			<p>Or copy this link into your browser:</p>
 			<p>%s</p>
@@ -157,7 +165,7 @@ func SendStaffInvitationEmail(to, token, frontendURL, businessName string) {
 		</div>
 	`, businessName, link, link)
 
-	if err := send(to, fmt.Sprintf("You're invited to join %s on OgaOs", businessName), html); err != nil {
+	if err := send(to, fmt.Sprintf("You're invited to join %s on OgaOS", businessName), html); err != nil {
 		log.Printf("[EMAIL ERROR] SendStaffInvitationEmail to %s: %v", to, err)
 	}
 }
@@ -168,7 +176,7 @@ func SendStaffInvitationEmail(to, token, frontendURL, businessName string) {
 func SendAssessmentLink(to, applicantName, jobTitle, businessName, assessmentURL string, timeLimitMinutes int) {
 	subject := fmt.Sprintf("Complete your assessment for %s at %s", jobTitle, businessName)
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Assessment: %s</h2>
 			<p>Hi %s,</p>
 			<p>Thank you for applying to <strong>%s</strong> at <strong>%s</strong>.</p>
@@ -179,7 +187,7 @@ func SendAssessmentLink(to, applicantName, jobTitle, businessName, assessmentURL
 				<li>Once you start, the timer begins and cannot be paused</li>
 			</ul>
 			<p>
-				<a href="%s" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Start Assessment</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Start Assessment</a>
 			</p>
 			<p>Good luck!</p>
 		</div>
@@ -187,6 +195,23 @@ func SendAssessmentLink(to, applicantName, jobTitle, businessName, assessmentURL
 
 	if err := send(to, subject, html); err != nil {
 		log.Printf("[EMAIL ERROR] SendAssessmentLink to %s: %v", to, err)
+	}
+}
+
+// SendApplicationReceived confirms a job application to the applicant.
+func SendApplicationReceived(to, firstName, jobTitle, businessName string) {
+	if strings.TrimSpace(firstName) == "" {
+		firstName = "there"
+	}
+	if strings.TrimSpace(businessName) == "" {
+		businessName = "the business"
+	}
+	subject := fmt.Sprintf("Application received: %s", jobTitle)
+	body := Intro("Application received", "Thank you for applying") +
+		fmt.Sprintf(`<p>Hi %s,</p><p>Your application for <strong>%s</strong> at <strong>%s</strong> has been received.</p><p>The hiring team will review it and contact you if you are shortlisted for the next stage.</p><p>Good luck!</p>`,
+			html.EscapeString(firstName), html.EscapeString(jobTitle), html.EscapeString(businessName))
+	if err := send(to, subject, body); err != nil {
+		log.Printf("[EMAIL ERROR] SendApplicationReceived to %s: %v", to, err)
 	}
 }
 
@@ -207,7 +232,7 @@ func SendAssessmentResult(to, applicantName, jobTitle, businessName string, pass
 	}
 
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>%s</h2>
 			<p>Hi %s,</p>
 			<p>%s</p>
@@ -225,12 +250,12 @@ func SendAssessmentResult(to, applicantName, jobTitle, businessName string, pass
 func SendDigitalProductAccess(to, buyerName, productTitle, businessName, downloadURL string) {
 	subject := fmt.Sprintf("Your purchase: %s from %s", productTitle, businessName)
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Your download is ready</h2>
 			<p>Hi %s,</p>
 			<p>Thank you for purchasing <strong>%s</strong> from <strong>%s</strong>.</p>
 			<p>
-				<a href="%s" style="background-color:#16a34a;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Download Now</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Download Now</a>
 			</p>
 			<p>This link is personal to you — please do not share it.</p>
 		</div>
@@ -244,7 +269,7 @@ func SendDigitalProductAccess(to, buyerName, productTitle, businessName, downloa
 // SendPayoutNotification tells a business owner their digital store payout has been sent.
 func SendPayoutNotification(to, ownerName, productTitle string, amountKobo int64) {
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Payout sent</h2>
 			<p>Hi %s,</p>
 			<p>A payout of <strong>%s</strong> for your sale of <strong>%s</strong> has been sent to your registered bank account.</p>
@@ -252,7 +277,7 @@ func SendPayoutNotification(to, ownerName, productTitle string, amountKobo int64
 		</div>
 	`, ownerName, formatKobo(amountKobo), productTitle)
 
-	if err := send(to, "Payout sent — OgaOs", html); err != nil {
+	if err := send(to, "Payout sent — OgaOS", html); err != nil {
 		log.Printf("[EMAIL ERROR] SendPayoutNotification to %s: %v", to, err)
 	}
 }
@@ -260,16 +285,16 @@ func SendPayoutNotification(to, ownerName, productTitle string, amountKobo int64
 // SendPayoutFailed tells a business owner their payout failed and they need to act.
 func SendPayoutFailed(to, ownerName, productTitle string, amountKobo int64, reason string) {
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Payout failed</h2>
 			<p>Hi %s,</p>
 			<p>We were unable to send your payout of <strong>%s</strong> for <strong>%s</strong>.</p>
 			<p><strong>Reason:</strong> %s</p>
-			<p>Please log in to your OgaOs dashboard to check or update your bank account details.</p>
+			<p>Please log in to your OgaOS dashboard to check or update your bank account details.</p>
 		</div>
 	`, ownerName, formatKobo(amountKobo), productTitle, reason)
 
-	if err := send(to, "Payout failed — action required", html); err != nil {
+	if err := sendFrom(Support, to, "Payout failed — action required", html); err != nil {
 		log.Printf("[EMAIL ERROR] SendPayoutFailed to %s: %v", to, err)
 	}
 }
@@ -292,12 +317,12 @@ func SendInvoice(
 	subject := fmt.Sprintf("Invoice %s from %s", invoiceNumber, businessName)
 
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
+		<div style="max-width: 600px; margin: 0 auto; color: #111827;">
 			<h2 style="margin-bottom: 12px;">Invoice from %s</h2>
 			<p>Hi %s,</p>
 			<p>Please find your invoice <strong>%s</strong> below.</p>
 			<p style="margin: 24px 0;">
-				<a href="%s" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">View Invoice</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">View Invoice</a>
 			</p>
 			<p>A PDF copy of this invoice is also attached to this email for your records.</p>
 
@@ -306,8 +331,6 @@ func SendInvoice(
 				<p style="word-break: break-word;">%s</p>
 			</div>
 
-			<hr style="margin: 24px 0; border: 0; border-top: 1px solid #E5E7EB;">
-			<p style="margin:0; font-size:12px; color:#6B7280;">Powered by <strong style="color:#111827;">OgaOs</strong></p>
 		</div>
 	`, businessName, customerName, invoiceNumber, viewURL, viewURL)
 
@@ -333,12 +356,12 @@ func SendInvoice(
 func SendReceipt(to, customerName, businessName, receiptNumber, viewURL string) {
 	subject := fmt.Sprintf("Receipt %s from %s", receiptNumber, businessName)
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Receipt from %s</h2>
 			<p>Hi %s,</p>
 			<p>Thank you for your purchase. Your receipt <strong>%s</strong> is ready.</p>
 			<p>
-				<a href="%s" style="background-color:#16a34a;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">View Receipt</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">View Receipt</a>
 			</p>
 			<p>Or copy this link: %s</p>
 		</div>
@@ -354,15 +377,15 @@ func SendReceipt(to, customerName, businessName, receiptNumber, viewURL string) 
 // SendSubscriptionExpiring warns the owner 3 days before renewal.
 func SendSubscriptionExpiring(to, ownerName, plan, renewalDate string) {
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Subscription renewal reminder</h2>
 			<p>Hi %s,</p>
 			<p>Your <strong>%s plan</strong> subscription renews on <strong>%s</strong>.</p>
-			<p>To manage your subscription, visit your OgaOs dashboard.</p>
+			<p>To manage your subscription, visit your OgaOS dashboard.</p>
 		</div>
 	`, ownerName, plan, renewalDate)
 
-	if err := send(to, "Your OgaOs subscription renews in 3 days", html); err != nil {
+	if err := sendFrom(Support, to, "Your OgaOS subscription renews in 3 days", html); err != nil {
 		log.Printf("[EMAIL ERROR] SendSubscriptionExpiring to %s: %v", to, err)
 	}
 }
@@ -370,36 +393,35 @@ func SendSubscriptionExpiring(to, ownerName, plan, renewalDate string) {
 // SendSubscriptionExpired notifies the owner when their subscription lapses.
 func SendSubscriptionExpired(to, ownerName, plan string) {
 	html := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Subscription expired</h2>
 			<p>Hi %s,</p>
 			<p>Your <strong>%s plan</strong> has expired. Some features on your dashboard are now locked.</p>
 			<p>
-				<a href="https://app.ogaos.com/billing" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Renew Now</a>
+				<a href="%s/dashboard/subscription" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Renew Now</a>
 			</p>
 		</div>
-	`, ownerName, plan)
+	`, ownerName, plan, frontendBase())
 
-	if err := send(to, "Your OgaOs subscription has expired", html); err != nil {
+	if err := sendFrom(Support, to, "Your OgaOS subscription has expired", html); err != nil {
 		log.Printf("[EMAIL ERROR] SendSubscriptionExpired to %s: %v", to, err)
 	}
 }
 
 // SendAdminOTPEmail sends the OTP code to admin's email.
 func SendAdminOTPEmail(to, firstName, otp string) {
-	subject := "Your OgaOs Admin Login Code"
+	subject := "Your OgaOS Admin Login Code"
 	html := fmt.Sprintf(`
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="max-width: 600px; margin: 0 auto;">
             <h2>Admin Login Verification</h2>
             <p>Hi %s,</p>
-            <p>You've requested to log in to the OgaOs admin panel. Use the code below to complete your login:</p>
+            <p>You've requested to log in to the OgaOS admin panel. Use the code below to complete your login:</p>
             <div style="background-color: #f3f4f6; padding: 20px; text-align: center; font-size: 32px; letter-spacing: 5px; font-weight: bold; border-radius: 8px; margin: 20px 0;">
                 %s
             </div>
             <p>This code will expire in <strong>5 minutes</strong>.</p>
             <p>If you didn't request this login, please ignore this email and ensure your account is secure.</p>
             <hr style="margin: 20px 0;">
-            <p style="color: #6b7280; font-size: 12px;">This is an automated message from OgaOs. Please do not reply to this email.</p>
         </div>
     `, firstName, otp)
 
@@ -411,14 +433,14 @@ func SendAdminOTPEmail(to, firstName, otp string) {
 // SendAdminPasswordSetupEmail sends password setup link to new admin.
 func SendAdminPasswordSetupEmail(to, firstName, token, frontendURL string) {
 	link := fmt.Sprintf("%s/admin/setup-password?token=%s", strings.TrimRight(frontendURL, "/"), token)
-	subject := "Set Up Your OgaOs Admin Account"
+	subject := "Set Up Your OgaOS Admin Account"
 	html := fmt.Sprintf(`
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-            <h2>Welcome to OgaOs Admin Panel</h2>
+        <div style="max-width: 600px; margin: 0 auto;">
+            <h2>Welcome to OgaOS Admin Panel</h2>
             <p>Hi %s,</p>
             <p>An admin account has been created for you. Please click the button below to set up your password:</p>
             <p>
-                <a href="%s" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Set Up Password</a>
+                <a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Set Up Password</a>
             </p>
             <p>Or copy this link into your browser:</p>
             <p>%s</p>
@@ -439,12 +461,12 @@ func SendBusinessPayoutOTP(to, firstName, otpCode, bankName, accountNumber strin
 		masked = strings.Repeat("*", len(masked)-4) + masked[len(masked)-4:]
 	}
 
-	subject := "Verify your payout account on OgaOs"
+	subject := "Verify your payout account on OgaOS"
 	html := fmt.Sprintf(`
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+        <div style="max-width: 600px; margin: 0 auto;">
             <h2>Payout Account Verification</h2>
             <p>Hi %s,</p>
-            <p>You're trying to add or update your payout account on OgaOs.</p>
+            <p>You're trying to add or update your payout account on OgaOS.</p>
             <p><strong>Bank:</strong> %s</p>
             <p><strong>Account:</strong> %s</p>
             <p>Use the OTP below to confirm this action:</p>
@@ -452,7 +474,7 @@ func SendBusinessPayoutOTP(to, firstName, otpCode, bankName, accountNumber strin
                 %s
             </div>
             <p>This code will expire in <strong>5 minutes</strong>.</p>
-            <p>If you did not request this, please log in to your OgaOs dashboard and review your account activity.</p>
+            <p>If you did not request this, please log in to your OgaOS dashboard and review your account activity.</p>
         </div>
     `, firstName, bankName, masked, otpCode)
 
@@ -467,16 +489,4 @@ func formatKobo(kobo int64) string {
 	naira := kobo / 100
 	rem := kobo % 100
 	return fmt.Sprintf("₦%d.%02d", naira, rem)
-}
-func Layout(subject, body string) string {
-	lower := strings.ToLower(body)
-	if i := strings.Index(lower, "<body"); i >= 0 {
-		if j := strings.Index(lower[i:], ">"); j >= 0 {
-			body = body[i+j+1:]
-			if k := strings.Index(strings.ToLower(body), "</body>"); k >= 0 {
-				body = body[:k]
-			}
-		}
-	}
-	return `<!doctype html><html><body style="margin:0;background:#eef2f6;color:#182337;font:16px Arial,sans-serif"><table role="presentation" width="100%"><tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" style="max-width:640px;background:white;border-radius:16px;overflow:hidden"><tr><td style="padding:28px;background:#102d4f;color:white"><b style="font-size:26px">OgaOS</b><div style="margin-top:12px">` + html.EscapeString(subject) + `</div></td></tr><tr><td style="padding:28px;line-height:1.7">` + body + `</td></tr><tr><td style="padding:20px 28px;background:#f4f7fb;color:#64748b;font-size:12px">OgaOS · Your business, organised.<br>Open your dashboard for account updates and support.</td></tr></table></td></tr></table></body></html>`
 }

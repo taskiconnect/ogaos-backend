@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -20,6 +21,13 @@ type Handler struct {
 	digitalSvc      *svcDigital.Service
 	subscriptionSvc *subscription.Service
 	payoutWorker    *worker.PayoutWorker
+	// onTicketPaid confirms an event ticket payment (set with SetTicketing).
+	onTicketPaid func(ctx context.Context, reference string, amount int64, currency, channel string) error
+}
+
+// SetTicketing connects event ticket payments to the webhook.
+func (h *Handler) SetTicketing(fn func(ctx context.Context, reference string, amount int64, currency, channel string) error) {
+	h.onTicketPaid = fn
 }
 
 func NewHandler(
@@ -144,6 +152,17 @@ func (h *Handler) onChargeSuccess(data *pkgPaystack.ChargeData) error {
 			return errors.New("charge validation or finalization failed")
 		}
 		log.Printf("[WEBHOOK] Digital order finalized ref=%s", data.Reference)
+
+	case "event_ticket":
+		if h.onTicketPaid == nil {
+			log.Printf("[WEBHOOK] event ticket payment but ticketing is not connected ref=%s", data.Reference)
+			return errors.New("charge validation or finalization failed")
+		}
+		if err := h.onTicketPaid(context.Background(), data.Reference, data.Amount, data.Currency, data.Channel); err != nil {
+			log.Printf("[WEBHOOK] ticket order finalization failed ref=%s: %v", data.Reference, err)
+			return errors.New("charge validation or finalization failed")
+		}
+		log.Printf("[WEBHOOK] Ticket order paid ref=%s", data.Reference)
 
 	case "subscription_upgrade":
 		pending, err := h.subscriptionSvc.FindPendingByReference(data.Reference)

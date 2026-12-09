@@ -18,6 +18,7 @@ import (
 	handlerDebt "ogaos-backend/internal/api/handlers/debt"
 	handlerDigital "ogaos-backend/internal/api/handlers/digital"
 	handlerEntitlement "ogaos-backend/internal/api/handlers/entitlement"
+	handlerEvents "ogaos-backend/internal/api/handlers/events"
 	handlerExpense "ogaos-backend/internal/api/handlers/expense"
 	handlerFees "ogaos-backend/internal/api/handlers/fees"
 	handlerHealth "ogaos-backend/internal/api/handlers/health"
@@ -36,6 +37,8 @@ import (
 	"ogaos-backend/internal/api/middleware"
 	"ogaos-backend/internal/config"
 	"ogaos-backend/internal/entitlement"
+	pkgPaystack "ogaos-backend/internal/external/paystack"
+	"ogaos-backend/internal/tickets"
 )
 
 func SetupAuthRoutes(
@@ -128,8 +131,16 @@ func SetupAuthRoutes(
 	// Packages, features and per-business access (Phase 4).
 	entitlementHandler := handlerEntitlement.NewHandler(db)
 
+	// Event ticketing (stateless service; the webhook has its own instance).
+	eventsHandler := handlerEvents.NewHandler(db, tickets.NewService(db, pkgPaystack.NewClient(cfg.PaystackSecretKey), cfg.FrontendURL))
+
 	public := v1.Group("/public")
 	{
+		public.GET("/events/:slug", eventsHandler.PublicEvent)
+		public.POST("/events/:slug/orders", middleware.PasswordResetRateLimiter(db, "ticket-order", 30, 10, 15*time.Minute), eventsHandler.PublicOrder)
+		public.POST("/ticket-orders/:reference/confirm", middleware.PasswordResetRateLimiter(db, "ticket-confirm", 120, 0, 15*time.Minute), eventsHandler.PublicConfirm)
+		public.GET("/tickets/:token", eventsHandler.PublicTickets)
+
 		public.GET("/plans", entitlementHandler.PublicPlans)
 		public.GET("/business/search", publicHandler.SearchBusinesses)
 
@@ -370,6 +381,22 @@ func SetupAuthRoutes(
 		attendanceGroup.POST("/records", ownerOnly, attendanceHandler.Create)
 		attendanceGroup.PATCH("/records/:id", ownerOnly, attendanceHandler.Amend)
 		attendanceGroup.GET("/records/:id/amendments", ownerOnly, attendanceHandler.Amendments)
+	}
+
+	// Event tickets (Pro and Premium). The owner creates and manages events;
+	// staff can see sales and check tickets in at the door.
+	eventsGroup := protected.Group("/events",
+		middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff),
+		middleware.RequireFeature(db, entitlement.EventTickets))
+	{
+		eventsGroup.GET("", eventsHandler.List)
+		eventsGroup.POST("", ownerOnly, eventsHandler.Create)
+		eventsGroup.GET("/:id", eventsHandler.Get)
+		eventsGroup.PATCH("/:id", ownerOnly, eventsHandler.Update)
+		eventsGroup.POST("/:id/ticket-types", ownerOnly, eventsHandler.AddType)
+		eventsGroup.PATCH("/:id/ticket-types/:tid", ownerOnly, eventsHandler.UpdateType)
+		eventsGroup.GET("/:id/orders", eventsHandler.Orders)
+		eventsGroup.POST("/:id/check-in", eventsHandler.CheckIn)
 	}
 
 	// Monthly customer fees: agreements, one bill per month, payments and

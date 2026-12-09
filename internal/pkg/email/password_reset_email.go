@@ -19,12 +19,12 @@ func SendPasswordResetEmail(to, firstName, token, frontendURL string, ttlMinutes
 	name := html.EscapeString(firstName)
 
 	body := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Reset your password</h2>
 			<p>Hi %s,</p>
-			<p>We received a request to reset the password for your OgaOs account. Click the button below to choose a new one.</p>
+			<p>We received a request to reset the password for your OgaOS account. Click the button below to choose a new one.</p>
 			<p>
-				<a href="%s" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Set a new password</a>
+				<a href="%s" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Set a new password</a>
 			</p>
 			<p>Or copy this link into your browser:</p>
 			<p style="word-break: break-all;">%s</p>
@@ -33,7 +33,7 @@ func SendPasswordResetEmail(to, firstName, token, frontendURL string, ttlMinutes
 		</div>
 	`, name, safeLink, safeLink, ttlMinutes)
 
-	if err := send(to, "Reset your OgaOs password", body); err != nil {
+	if err := send(to, "Reset your OgaOS password", body); err != nil {
 		log.Printf("[EMAIL ERROR] SendPasswordResetEmail to %s: %v", to, err)
 	}
 }
@@ -45,18 +45,18 @@ func SendPasswordChangedEmail(to, firstName, frontendURL string) {
 	name := html.EscapeString(firstName)
 
 	body := fmt.Sprintf(`
-		<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+		<div style="max-width: 600px; margin: 0 auto;">
 			<h2>Your password was changed</h2>
 			<p>Hi %s,</p>
-			<p>The password for your OgaOs account was just changed, and you were signed out on all devices.</p>
+			<p>The password for your OgaOS account was just changed, and you were signed out on all devices.</p>
 			<p>
-				<a href="%s/auth/login" style="background-color:#4F46E5;color:white;padding:12px 24px;text-decoration:none;border-radius:6px;display:inline-block;">Sign in</a>
+				<a href="%s/auth/login" style="background-color:#2563EB;color:#ffffff;padding:14px 28px;text-decoration:none;border-radius:10px;display:inline-block;font-weight:700;">Sign in</a>
 			</p>
 			<p>If this wasn't you, <a href="%s/auth/forgot-password">reset your password again</a> right away and contact support.</p>
 		</div>
 	`, name, html.EscapeString(base), html.EscapeString(base))
 
-	if err := send(to, "Your OgaOs password was changed", body); err != nil {
+	if err := send(to, "Your OgaOS password was changed", body); err != nil {
 		log.Printf("[EMAIL ERROR] SendPasswordChangedEmail to %s: %v", to, err)
 	}
 }

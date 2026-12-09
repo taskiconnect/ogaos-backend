@@ -106,7 +106,7 @@ func DurableWrites(db *gorm.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := strings.TrimPrefix(c.Request.URL.Path, "/api/v1/")
 		eligible := false
-		for _, prefix := range []string{"sales", "debts", "invoices", "products", "customers", "expenses", "stores", "attendance", "fees", "admin/messages", "subscriptions/initiate"} {
+		for _, prefix := range []string{"sales", "debts", "invoices", "products", "customers", "expenses", "stores", "attendance", "fees", "events", "admin/messages", "subscriptions/initiate"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {
 				eligible = true
 			}

@@ -41,6 +41,7 @@ import (
 
 	pkgImageKit "ogaos-backend/internal/external/imagekit"
 	pkgPaystack "ogaos-backend/internal/external/paystack"
+	"ogaos-backend/internal/tickets"
 
 	// pkgRedis "ogaos-backend/internal/pkg/redis" // unused while Redis is disabled — see main() below
 
@@ -203,6 +204,26 @@ func main() {
 		subscriptionSvc,
 		scheduler.Payout(),
 	)
+
+	// Event ticketing: payments are split by Paystack at the moment of
+	// payment; the webhook confirms them and issues the tickets.
+	ticketSvc := tickets.NewService(db.DB, paystackClient, cfg.FrontendURL)
+	webhookHandler.SetTicketing(ticketSvc.MarkPaid)
+	// Give back tickets held for buyers who did not finish paying.
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-workerDone:
+				return
+			case <-t.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				ticketSvc.ExpireHolds(ctx)
+				cancel()
+			}
+		}
+	}()
 
 	if isProd {
 		gin.SetMode(gin.ReleaseMode)

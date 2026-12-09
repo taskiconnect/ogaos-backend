@@ -424,17 +424,12 @@ func (s *Service) Apply(jobID uuid.UUID, req ApplyRequest, cvURL *string) (*mode
 		return nil, err
 	}
 
-	if job.AssessmentEnabled {
-		assessmentURL := fmt.Sprintf("%s/assessment/%s", s.frontendURL, app.ID)
-		email.SendAssessmentLink(
-			req.Email,
-			req.FirstName+" "+req.LastName,
-			job.Title,
-			"",
-			assessmentURL,
-			job.TimeLimitMinutes,
-		)
-	}
+	// Confirm the application. The online skills test is not open yet, so no
+	// test link is sent; the /assessment page explains this to anyone who
+	// received a link before.
+	var businessName string
+	s.db.Table("businesses").Select("name").Where("id = ?", job.BusinessID).Scan(&businessName)
+	email.SendApplicationReceived(req.Email, req.FirstName, job.Title, businessName)
 
 	return &app, nil
 }

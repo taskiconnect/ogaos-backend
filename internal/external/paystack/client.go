@@ -117,6 +117,12 @@ type InitializeTransactionRequest struct {
 	Callback  string                 `json:"callback_url,omitempty"`
 	Metadata  map[string]interface{} `json:"metadata,omitempty"`
 	Plan      string                 `json:"plan,omitempty"` // Paystack plan code for recurring
+	// Split payments: the payment goes to this subaccount (the business's
+	// bank account), TransactionCharge (kobo) stays with OgaOS, and Bearer
+	// says who pays Paystack's fee ("subaccount" = the business).
+	Subaccount        string `json:"subaccount,omitempty"`
+	TransactionCharge int64  `json:"transaction_charge,omitempty"`
+	Bearer            string `json:"bearer,omitempty"`
 }
 
 type InitializeTransactionResponse struct {
@@ -172,6 +178,43 @@ func (c *Client) VerifyTransaction(reference string) (*VerifyTransactionResponse
 	var result VerifyTransactionResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("paystack: decode verify response: %w", err)
+	}
+	return &result, nil
+}
+
+// ─── Subaccounts (split payments) ───────────────────────────────────────────
+
+type CreateSubaccountRequest struct {
+	BusinessName        string  `json:"business_name"`
+	SettlementBank      string  `json:"settlement_bank"` // Paystack bank code
+	AccountNumber       string  `json:"account_number"`
+	PercentageCharge    float64 `json:"percentage_charge"`
+	Description         string  `json:"description,omitempty"`
+	PrimaryContactEmail string  `json:"primary_contact_email,omitempty"`
+}
+
+type CreateSubaccountResponse struct {
+	Status  bool   `json:"status"`
+	Message string `json:"message"`
+	Data    struct {
+		SubaccountCode string `json:"subaccount_code"`
+		AccountName    string `json:"account_name"`
+		Active         bool   `json:"active"`
+	} `json:"data"`
+}
+
+// CreateSubaccount registers a business's verified bank account with
+// Paystack, so payments can be split to it at the moment of payment. OgaOS
+// never holds the money: Paystack settles it to the business directly.
+func (c *Client) CreateSubaccount(req CreateSubaccountRequest) (*CreateSubaccountResponse, error) {
+	resp, err := c.post("/subaccount", req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var result CreateSubaccountResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("paystack: decode create subaccount response: %w", err)
 	}
 	return &result, nil
 }

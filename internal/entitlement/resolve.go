@@ -45,6 +45,7 @@ const (
 	PrioritySupport = "priority_support"
 	Attendance      = "attendance"
 	RecurringFees   = "recurring_fees"
+	EventTickets    = "event_tickets"
 	Payroll         = "payroll"
 	Loyalty         = "loyalty"
 	WhatsApp        = "whatsapp"

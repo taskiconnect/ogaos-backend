@@ -500,7 +500,10 @@ func (s *Service) Send(businessID, invoiceID uuid.UUID) (*models.Invoice, error)
 			customerName = "Customer"
 		}
 
-		body := fmt.Sprintf("<p>Hello %s,</p><p>Your invoice <strong>%s</strong> from %s is attached.</p><p><a href=\"%s\">View your invoice</a></p>", html.EscapeString(customerName), html.EscapeString(inv.InvoiceNumber), html.EscapeString(inv.Business.Name), html.EscapeString(viewURL))
+		body := emailpkg.Intro("Invoice "+inv.InvoiceNumber, "Invoice from "+inv.Business.Name) +
+			fmt.Sprintf("<p>Hello %s,</p><p>Your invoice <strong>%s</strong> from %s is attached to this email as a PDF.</p>", html.EscapeString(customerName), html.EscapeString(inv.InvoiceNumber), html.EscapeString(inv.Business.Name)) +
+			emailpkg.Button("View your invoice", viewURL) +
+			fmt.Sprintf("<p style=\"margin-top:20px\">Questions about this invoice? Contact %s directly.</p>", html.EscapeString(inv.Business.Name))
 		attachments, _ := json.Marshal([]emailpkg.Attachment{{Filename: filename, Content: pdfBytes, ContentType: "application/pdf"}})
 		key := fmt.Sprintf("invoice:%s:%s", inv.ID, inv.InvoiceNumber)
 		if err := s.db.Exec("INSERT INTO email_outbox(dedup_key,recipient,subject,html,attachments) VALUES(?,?,?,?,?::jsonb) ON CONFLICT(dedup_key) DO NOTHING", key, *inv.Customer.Email, "Invoice "+inv.InvoiceNumber, body, string(attachments)).Error; err != nil {
