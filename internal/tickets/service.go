@@ -381,7 +381,8 @@ func (s *Service) startPayment(ev *PublicEvent, reference string, orderID uuid.U
 		Email:     email,
 		Amount:    t.Total,
 		Reference: reference,
-		Callback:  fmt.Sprintf("%s/events/%s/tickets?reference=%s", s.frontendURL, ev.Slug, reference),
+		// Paystack adds ?trxref=…&reference=… itself, so the address carries no query.
+		Callback:  fmt.Sprintf("%s/events/%s/tickets", s.frontendURL, ev.Slug),
 		Metadata: map[string]interface{}{
 			"type": "event_ticket", "order_id": orderID.String(), "event_id": ev.ID.String(),
 			"business_id": ev.businessID.String(),
