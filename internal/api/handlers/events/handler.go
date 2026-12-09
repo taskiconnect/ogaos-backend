@@ -247,6 +247,9 @@ func (h *Handler) Create(c *gin.Context) {
 	if in.FeeMode != nil {
 		feeMode = *in.FeeMode
 	}
+	// gorm cannot scan a single UUID column into a bare uuid.UUID (it is an
+	// array type), so the new ID is read through a struct.
+	var ret struct{ ID uuid.UUID }
 	var id uuid.UUID
 	for attempt := 0; attempt < 5 && id == uuid.Nil; attempt++ {
 		slug, err := rules.Slug(*in.Title)
@@ -257,10 +260,11 @@ func (h *Handler) Create(c *gin.Context) {
 		if err := db.Raw(`INSERT INTO events (business_id, slug, title, description, venue, starts_at, ends_at, sales_end_at, max_per_order, fee_mode, created_by)
 			VALUES (?, ?, ?, nullif(?, ''), ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (slug) DO NOTHING RETURNING id`,
 			bid, slug, strings.TrimSpace(*in.Title), strings.TrimSpace(deref(in.Description)), strings.TrimSpace(*in.Venue),
-			in.StartsAt, in.EndsAt, in.SalesEndAt, perOrder, feeMode, uid).Scan(&id).Error; err != nil {
+			in.StartsAt, in.EndsAt, in.SalesEndAt, perOrder, feeMode, uid).Scan(&ret).Error; err != nil {
 			fail(c, err)
 			return
 		}
+		id = ret.ID
 	}
 	if id == uuid.Nil {
 		fail(c, errors.New("could not create a unique event link"))

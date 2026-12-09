@@ -192,17 +192,21 @@ func (h *Handler) CreateAgreement(c *gin.Context) {
 	if in.RemindDaysBefore != nil {
 		days = *in.RemindDaysBefore
 	}
+	// gorm cannot scan a single UUID column into a bare uuid.UUID (it is an
+	// array type), so the new ID is read through a struct.
+	var ret struct{ ID uuid.UUID }
 	var id uuid.UUID
 	err = db.Raw(`
 		INSERT INTO fee_agreements (business_id, customer_id, service_name, amount, due_day, start_month, end_month,
 		       remind_owner, remind_days_before, remind_customer, notes, created_by)
 		VALUES (?, ?, ?, ?, ?, ?::date, ?::date, ?, ?, ?, ?, ?) RETURNING id`,
 		bid, in.CustomerID, strings.TrimSpace(*in.ServiceName), *in.Amount, *in.DueDay, start.Format("2006-01-02"), end,
-		remindOwner, days, remindCustomer, in.Notes, uid).Scan(&id).Error
+		remindOwner, days, remindCustomer, in.Notes, uid).Scan(&ret).Error
 	if err != nil {
 		fail(c, err)
 		return
 	}
+	id = ret.ID
 	// Bills from the first month up to this month are created now; later
 	// months are created by the daily job.
 	if err := feerules.CreateBills(db, id, feerules.BillMonths(start, end, today())); err != nil {

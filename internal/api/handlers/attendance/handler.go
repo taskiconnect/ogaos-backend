@@ -314,7 +314,9 @@ func (h *Handler) CheckIn(c *gin.Context) {
 		return
 	}
 	f := att.Compute(date, rules, now, nil)
-	var id uuid.UUID
+	// gorm cannot scan a single UUID column into a bare uuid.UUID (it is an
+	// array type), so the new ID is read through a struct.
+	var ret struct{ ID uuid.UUID }
 	err = db.Raw(`
 		INSERT INTO attendance_records (business_id, user_id, store_id, work_date, status, check_in_at,
 		       expected_start, expected_end, grace_minutes, late_minutes, notes, source, recorded_by)
@@ -322,11 +324,12 @@ func (h *Handler) CheckIn(c *gin.Context) {
 		ON CONFLICT ON CONSTRAINT attendance_one_per_day DO NOTHING
 		RETURNING id`,
 		bid, uid, in.StoreID, date, now.UTC(), rules.Start.String(), rules.End.String(), rules.GraceMinutes,
-		f.LateMinutes, nullable(in.Notes), uid).Scan(&id).Error
+		f.LateMinutes, nullable(in.Notes), uid).Scan(&ret).Error
 	if err != nil {
 		fail(c, err)
 		return
 	}
+	id := ret.ID
 	if id == uuid.Nil { // already a record for today: report it rather than fail
 		var existing []Record
 		if err := db.Table(recordFrom).Select(recordSelect).
@@ -614,17 +617,20 @@ func (h *Handler) Create(c *gin.Context) {
 	if status != "present" {
 		in1, out1 = nil, nil
 	}
-	var id uuid.UUID
+	// gorm cannot scan a single UUID column into a bare uuid.UUID (it is an
+	// array type), so the new ID is read through a struct.
+	var ret struct{ ID uuid.UUID }
 	if err := db.Raw(`
 		INSERT INTO attendance_records (business_id, user_id, store_id, work_date, status, check_in_at, check_out_at,
 		       expected_start, expected_end, grace_minutes, late_minutes, early_minutes, worked_minutes, notes, source, recorded_by)
 		VALUES (?, ?, ?, ?::date, ?, ?, ?, ?::time, ?::time, ?, ?, ?, ?, ?, 'owner', ?)
 		ON CONFLICT ON CONSTRAINT attendance_one_per_day DO NOTHING RETURNING id`,
 		bid, in.UserID, in.StoreID, in.WorkDate, status, in1, out1, rules.Start.String(), rules.End.String(), rules.GraceMinutes,
-		f.LateMinutes, f.EarlyMinutes, f.WorkedMinutes, in.Notes, uid).Scan(&id).Error; err != nil {
+		f.LateMinutes, f.EarlyMinutes, f.WorkedMinutes, in.Notes, uid).Scan(&ret).Error; err != nil {
 		fail(c, err)
 		return
 	}
+	id := ret.ID
 	if id == uuid.Nil {
 		response.Err(c, usererr.WithMessage(usererr.CodeDuplicateRecord,
 			"There is already a record for this person on that day. Open it and correct it instead.", nil))

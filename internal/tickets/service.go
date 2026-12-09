@@ -296,6 +296,9 @@ func (s *Service) CreateOrder(ctx context.Context, slug string, in OrderInput) (
 	if err != nil {
 		return nil, usererr.New(usererr.CodeInternal, err)
 	}
+	// gorm cannot scan a single UUID column into a bare uuid.UUID (it is an
+	// array type), so the new ID is read through a struct.
+	var ret struct{ ID uuid.UUID }
 	var orderID uuid.UUID
 	// Hold the tickets. The UPDATE only succeeds while enough are left, so two
 	// buyers can never take the last ticket together.
@@ -336,9 +339,10 @@ func (s *Service) CreateOrder(ctx context.Context, slug string, in OrderInput) (
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 			ev.businessID, ev.ID, reference, token, in.BuyerName, email, phone, ev.FeeMode, totals.Subtotal, totals.BuyerFees,
 			totals.Total, totals.ServiceCharge, totals.ProcessingFee, totals.BusinessGets,
-			sub, status, time.Now().Add(rules.HoldFor), paidAt).Scan(&orderID).Error; err != nil {
+			sub, status, time.Now().Add(rules.HoldFor), paidAt).Scan(&ret).Error; err != nil {
 			return usererr.New(usererr.CodeServiceUnavailable, err)
 		}
+		orderID = ret.ID
 		for id, q := range qty {
 			if err := tx.Exec(`INSERT INTO ticket_order_items (order_id, ticket_type_id, type_name, unit_price, quantity)
 				VALUES (?, ?, ?, ?, ?)`, orderID, id, byID[id].Name, byID[id].Price, q).Error; err != nil {
