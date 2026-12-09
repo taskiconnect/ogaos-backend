@@ -215,7 +215,7 @@ type TeamMember struct {
 	UserID uuid.UUID `json:"user_id"`
 	Name   string    `json:"name"`
 	Role   string    `json:"role"`
-	Record *Record   `json:"record"`
+	Record *Record   `json:"record" gorm:"-"` // filled in after the query
 }
 
 // GET /attendance/today — the caller's own record, and for the owner the

@@ -75,7 +75,7 @@ type Event struct {
 	Revenue     int64        `json:"revenue"` // what Paystack settles to the business (kobo), after fees
 	Orders      int          `json:"orders"`
 	CreatedAt   time.Time    `json:"created_at"`
-	TicketTypes []TicketType `json:"ticket_types,omitempty"`
+	TicketTypes []TicketType `json:"ticket_types,omitempty" gorm:"-"` // loaded separately
 }
 
 const eventSelect = `e.id, e.slug, e.title, e.description, e.venue, e.starts_at, e.ends_at, e.sales_end_at, e.status,
