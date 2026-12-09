@@ -137,7 +137,7 @@ func SetupAuthRoutes(
 	public := v1.Group("/public")
 	{
 		public.GET("/events/:slug", eventsHandler.PublicEvent)
-		public.POST("/events/:slug/orders", middleware.PasswordResetRateLimiter(db, "ticket-order", 30, 10, 15*time.Minute), eventsHandler.PublicOrder)
+		public.POST("/events/:slug/orders", middleware.PasswordResetRateLimiter(db, "ticket-order", 30, 0, 15*time.Minute), eventsHandler.PublicOrder)
 		public.POST("/ticket-orders/:reference/confirm", middleware.PasswordResetRateLimiter(db, "ticket-confirm", 120, 0, 15*time.Minute), eventsHandler.PublicConfirm)
 		public.GET("/tickets/:token", eventsHandler.PublicTickets)
 

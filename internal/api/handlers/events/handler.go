@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
@@ -591,7 +592,9 @@ func (h *Handler) PublicEvent(c *gin.Context) {
 // POST /public/events/:slug/orders
 func (h *Handler) PublicOrder(c *gin.Context) {
 	var in tickets.OrderInput
-	if err := c.ShouldBindJSON(&in); err != nil {
+	// The rate limiter in front of this route may already have read the body;
+	// ShouldBindBodyWith reuses its copy instead of finding an empty body.
+	if err := c.ShouldBindBodyWith(&in, binding.JSON); err != nil {
 		response.Err(c, err)
 		return
 	}
