@@ -25,7 +25,7 @@ func NewHandler(s *svcProduct.Service, u *svcUpload.Service) *Handler {
 func (h *Handler) Create(c *gin.Context) {
 	var req svcProduct.CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -51,7 +51,7 @@ func (h *Handler) List(c *gin.Context) {
 		Limit:    limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, products, nextCursor)
@@ -65,7 +65,7 @@ func (h *Handler) Get(c *gin.Context) {
 	}
 	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, p)
@@ -79,7 +79,7 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 	var req svcProduct.UpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
@@ -111,7 +111,7 @@ func (h *Handler) AdjustStock(c *gin.Context) {
 	}
 	var req svcProduct.AdjustStockRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).AdjustStock(shared.MustBusinessID(c), id, req)
@@ -141,11 +141,11 @@ func (h *Handler) UploadImage(c *gin.Context) {
 	}
 	result, err := h.upload.UploadProductImage(id, data, header.Filename)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	if err := h.service.WithDB(requestdb.Get(c, h.service.Database())).UpdateImage(shared.MustBusinessID(c), id, result.URL); err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.OK(c, gin.H{"image_url": result.URL})
@@ -160,7 +160,7 @@ func (h *Handler) Scan(c *gin.Context) {
 	}
 	p, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).GetByBarcode(shared.MustBusinessID(c), barcode)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, p)
@@ -170,7 +170,7 @@ func (h *Handler) Scan(c *gin.Context) {
 func (h *Handler) Inventory(c *gin.Context) {
 	products, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).ListForFrontStore(shared.MustBusinessID(c), shared.QueryUUID(c, "store_id"))
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.OK(c, products)

@@ -9,11 +9,17 @@ import (
 
 // Plan constants
 const (
-	PlanFree   = "free"
-	PlanGrowth = "growth"
-	PlanPro    = "pro"
-	PlanCustom = "custom"
+	PlanFree    = "free"
+	PlanGrowth  = "growth"
+	PlanPro     = "pro"
+	PlanPremium = "premium"
+	PlanCustom  = "custom"
 )
+
+// Deprecated: PlanLimits, PlanFeatures and the Price constants describe the
+// packages as they were before the entitlement system. Enforcement and prices
+// now come from the plans/features tables (internal/entitlement); these remain
+// only so older code and tests compile.
 
 // Plan prices in kobo (placeholders — update when decided)
 const (

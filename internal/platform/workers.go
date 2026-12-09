@@ -7,6 +7,7 @@ import (
 	"gorm.io/gorm"
 	"log"
 	"ogaos-backend/internal/domain/models"
+	"ogaos-backend/internal/entitlement"
 	"ogaos-backend/internal/pkg/email"
 	"os"
 	"strings"
@@ -88,13 +89,43 @@ func Daily(db *gorm.DB) error {
 			}
 
 			expired := !s.ActiveAt(now)
+			phase := "soon" // separates the reminder, grace and expiry notices
 			subject := "Your OgaOS subscription expires soon"
 			body := "Please renew from your subscription page to keep using your paid features."
 			if expired {
-				subject = "Your OgaOS subscription has expired"
-				body = "Your dashboard remains available. Renew your subscription to restore paid features."
-				if err := tx.Model(&s).Update("status", "expired").Error; err != nil {
+				// A package may give a few days' grace before paid features stop.
+				var graceDays int
+				if err := tx.Table("plans").Select("grace_days").Where("code = ?", s.Plan).Scan(&graceDays).Error; err != nil {
 					return err
+				}
+				var graceEnd time.Time
+				if s.CurrentPeriodEnd != nil {
+					graceEnd = s.CurrentPeriodEnd.AddDate(0, 0, graceDays)
+				}
+				if s.Status == "active" && graceDays > 0 && graceEnd.After(now) {
+					subject = "Your OgaOS subscription has ended"
+					body = fmt.Sprintf("Your paid features stay on until %s. Renew from your subscription page to keep them.",
+						graceEnd.In(loc).Format("2 January 2006"))
+					if err := tx.Model(&s).Updates(map[string]any{"status": "grace_period", "grace_period_ends_at": graceEnd}).Error; err != nil {
+						return err
+					}
+					if err := entitlement.Audit(tx, entitlement.SystemActor, &s.BusinessID, s.Plan, "grace_period_started",
+						"Subscription period ended", nil, map[string]any{"grace_period_ends_at": graceEnd}); err != nil {
+						return err
+					}
+					expired = false
+					phase = "grace"
+				} else {
+					phase = "expired"
+					subject = "Your OgaOS subscription has expired"
+					body = "Your dashboard remains available. Renew your subscription to restore paid features."
+					if err := tx.Model(&s).Update("status", "expired").Error; err != nil {
+						return err
+					}
+					if err := entitlement.Audit(tx, entitlement.SystemActor, &s.BusinessID, s.Plan, "expired",
+						"Subscription period ended", nil, map[string]any{"status": "expired"}); err != nil {
+						return err
+					}
 				}
 			}
 			var owners []recipient
@@ -103,6 +134,9 @@ func Daily(db *gorm.DB) error {
 			}
 			for _, u := range owners {
 				key := fmt.Sprintf("subscription:%s:%v:%t:%s", s.ID, s.CurrentPeriodEnd, expired, u.ID)
+				if phase == "grace" { // new notice type; older keys keep their format so nothing is re-sent
+					key = fmt.Sprintf("subscription:%s:%v:grace:%s", s.ID, s.CurrentPeriodEnd, u.ID)
+				}
 				var count int64
 				if err := tx.Table("email_outbox").Where("dedup_key=?", key).Count(&count).Error; err != nil {
 					return err

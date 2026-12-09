@@ -33,10 +33,10 @@ func (h *Handler) GetFullBusinessPage(c *gin.Context) {
 	if err != nil {
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "not found") || strings.Contains(msg, "not public") {
-			response.NotFound(c, err.Error())
+			response.NotFoundErr(c, err)
 			return
 		}
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 
@@ -101,10 +101,10 @@ func (h *Handler) SearchBusinesses(c *gin.Context) {
 			strings.Contains(msg, "invalid latitude"),
 			strings.Contains(msg, "invalid longitude"),
 			strings.Contains(msg, "both latitude and longitude"):
-			response.BadRequest(c, err.Error())
+			response.BadRequestErr(c, err)
 			return
 		default:
-			response.InternalError(c, err.Error())
+			response.InternalErr(c, err)
 			return
 		}
 	}

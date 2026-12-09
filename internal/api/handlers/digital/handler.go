@@ -25,7 +25,7 @@ func NewHandler(s *svcDigital.Service, u *svcUpload.Service) *Handler {
 func (h *Handler) Create(c *gin.Context) {
 	var req svcDigital.CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	p, err := h.service.Create(shared.MustBusinessID(c), req)
@@ -41,7 +41,7 @@ func (h *Handler) List(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
 	products, nextCursor, err := h.service.List(shared.MustBusinessID(c), cur, limit)
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, products, nextCursor)
@@ -55,7 +55,7 @@ func (h *Handler) Get(c *gin.Context) {
 	}
 	p, err := h.service.Get(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, p)
@@ -70,7 +70,7 @@ func (h *Handler) Update(c *gin.Context) {
 
 	var req svcDigital.UpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -100,7 +100,7 @@ func (h *Handler) ListOrders(c *gin.Context) {
 	cur, limit := shared.CursorParams(c)
 	orders, nextCursor, err := h.service.ListOrders(shared.MustBusinessID(c), cur, limit)
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, orders, nextCursor)
@@ -114,7 +114,7 @@ func (h *Handler) GetOrder(c *gin.Context) {
 	}
 	order, err := h.service.GetOrder(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, order)
@@ -160,12 +160,12 @@ func (h *Handler) UploadFile(c *gin.Context) {
 	mimeType := header.Header.Get("Content-Type")
 	result, err := h.upload.UploadDigitalProductFile(id, data, header.Filename, mimeType)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
 	if err := h.service.AttachFile(shared.MustBusinessID(c), id, result.URL, result.FileSize, result.MimeType); err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 
@@ -194,12 +194,12 @@ func (h *Handler) UploadCover(c *gin.Context) {
 
 	result, err := h.upload.UploadCoverImage(id, data, header.Filename)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
 	if err := h.service.AttachCoverImage(shared.MustBusinessID(c), id, result.URL); err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 
@@ -228,7 +228,7 @@ func (h *Handler) AddGalleryImage(c *gin.Context) {
 
 	result, err := h.upload.UploadProductGalleryImage(id, data, header.Filename)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -267,7 +267,7 @@ func (h *Handler) RemoveGalleryImage(c *gin.Context) {
 func (h *Handler) ListPublicStore(c *gin.Context) {
 	products, err := h.service.ListPublic(c.Param("slug"))
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, products)
@@ -277,7 +277,7 @@ func (h *Handler) ListPublicStore(c *gin.Context) {
 func (h *Handler) GetPublicStoreProduct(c *gin.Context) {
 	p, err := h.service.GetPublic(c.Param("slug"))
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, p)
@@ -292,7 +292,7 @@ func (h *Handler) InitializePayment(c *gin.Context) {
 
 	var req svcDigital.InitializeCheckoutRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -360,7 +360,7 @@ func (h *Handler) GetDownload(c *gin.Context) {
 
 	url, err := h.service.GetDownloadURL(orderID, buyerEmail)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 

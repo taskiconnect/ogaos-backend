@@ -1,9 +1,11 @@
 package public
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"ogaos-backend/internal/domain/models"
+	"ogaos-backend/internal/entitlement"
 )
 
 // ─── Cache ────────────────────────────────────────────────────────────────────
@@ -210,6 +213,15 @@ func (s *Service) buildPage(slug string) (*models.PublicBusinessPage, error) {
 	go s.db.Model(&models.Business{}).
 		Where("id = ?", biz.ID).
 		UpdateColumn("profile_views", gorm.Expr("profile_views + 1"))
+
+	if biz.IsVerified {
+		ents, err := entitlement.ForMany(context.Background(), s.db, []uuid.UUID{biz.ID})
+		if err != nil {
+			return nil, err
+		}
+		// The badge is part of a paid package: kept on record, shown only while entitled.
+		biz.IsVerified = ents[biz.ID].Has(entitlement.IdentityKYC)
+	}
 
 	page := &models.PublicBusinessPage{
 		Business:         mapBusiness(biz, keywords),
@@ -530,6 +542,9 @@ LIMIT ?
 		results = []models.PublicBusinessSearchItem{}
 	}
 
+	if err := s.applyVerifiedBadges(results); err != nil {
+		return nil, err
+	}
 	return results, nil
 }
 
@@ -628,7 +643,36 @@ LIMIT ?
 		results = []models.PublicBusinessSearchItem{}
 	}
 
+	if err := s.applyVerifiedBadges(results); err != nil {
+		return nil, err
+	}
 	return results, nil
+}
+
+// applyVerifiedBadges shows the verified badge only for businesses whose
+// package includes verification, then moves badge holders to the top again,
+// keeping the original order within each group.
+func (s *Service) applyVerifiedBadges(results []models.PublicBusinessSearchItem) error {
+	var ids []uuid.UUID
+	for _, r := range results {
+		if r.IsVerified {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	ents, err := entitlement.ForMany(context.Background(), s.db, ids)
+	if err != nil {
+		return err
+	}
+	for i := range results {
+		if results[i].IsVerified {
+			results[i].IsVerified = ents[results[i].ID].Has(entitlement.IdentityKYC)
+		}
+	}
+	sort.SliceStable(results, func(i, j int) bool { return results[i].IsVerified && !results[j].IsVerified })
+	return nil
 }
 
 // ─── Mappers ─────────────────────────────────────────────────────────────────

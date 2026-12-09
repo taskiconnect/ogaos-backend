@@ -30,11 +30,7 @@ func (h *Handler) Login(c *gin.Context) {
 	var req svc.AdminLoginRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.log.Error("admin login bind failed", "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		apperr.WriteError(c, err, http.StatusBadRequest)
 		return
 	}
 
@@ -55,11 +51,7 @@ func (h *Handler) VerifyOTP(c *gin.Context) {
 	var req svc.AdminOTPVerificationRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.log.Error("admin verify otp bind failed", "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		apperr.WriteError(c, err, http.StatusBadRequest)
 		return
 	}
 
@@ -123,11 +115,7 @@ func (h *Handler) ResendOTP(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.log.Error("admin resend otp bind failed", "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		apperr.WriteError(c, err, http.StatusBadRequest)
 		return
 	}
 
@@ -146,11 +134,7 @@ func (h *Handler) SetupPassword(c *gin.Context) {
 	var req svc.AdminPasswordSetupRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.log.Error("admin setup password bind failed", "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		apperr.WriteError(c, err, http.StatusBadRequest)
 		return
 	}
 
@@ -189,11 +173,7 @@ func (h *Handler) InviteAdmin(c *gin.Context) {
 	var req svc.InviteAdminRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.log.Error("invite admin bind failed", "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		apperr.WriteError(c, err, http.StatusBadRequest)
 		return
 	}
 
@@ -252,11 +232,7 @@ func (h *Handler) UpdateAdmin(c *gin.Context) {
 
 	var req svc.UpdateAdminRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		h.log.Error("update admin bind failed", "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		apperr.WriteError(c, err, http.StatusBadRequest)
 		return
 	}
 

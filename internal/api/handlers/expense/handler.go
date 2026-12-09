@@ -18,7 +18,7 @@ func NewHandler(s *svcExpense.Service) *Handler { return &Handler{service: s} }
 func (h *Handler) Create(c *gin.Context) {
 	var req svcExpense.CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	exp, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
@@ -42,7 +42,7 @@ func (h *Handler) List(c *gin.Context) {
 		Limit:       limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, expenses, nextCursor)
@@ -58,7 +58,7 @@ func (h *Handler) MonthlySummary(c *gin.Context) {
 	}
 	summary, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).MonthlySummary(shared.MustBusinessID(c), year, month)
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.OK(c, summary)
@@ -72,7 +72,7 @@ func (h *Handler) Get(c *gin.Context) {
 	}
 	exp, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, exp)
@@ -86,7 +86,7 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 	var req svcExpense.UpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	exp, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)

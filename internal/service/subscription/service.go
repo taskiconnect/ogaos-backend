@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"gorm.io/gorm/clause"
 
 	"ogaos-backend/internal/domain/models"
+	"ogaos-backend/internal/entitlement"
+	"ogaos-backend/internal/pkg/usererr"
 	"ogaos-backend/internal/service/coupon"
 )
 
@@ -31,15 +34,69 @@ func NewService(
 	}
 }
 
-// getPlanPrice returns the monthly price in kobo.
-func getPlanPrice(plan string) int64 {
-	switch plan {
-	case models.PlanGrowth:
-		return models.PriceGrowthMonthly
-	case models.PlanPro:
-		return models.PricePropMonthly
-	default:
-		return 0
+// planPrice returns the monthly price (kobo) the business would pay for plan.
+// Prices come from the plans table; a Custom package uses the price the admin
+// configured for this business.
+func (s *Service) planPrice(businessID uuid.UUID, plan string) (int64, error) {
+	ctx := context.Background()
+	cat, err := entitlement.LoadCatalog(ctx, s.db)
+	if err != nil {
+		return 0, err
+	}
+	p, ok := cat.Plans[plan]
+	if !ok || plan == models.PlanFree {
+		return 0, usererr.Field("plan", "Please choose a valid package.", nil)
+	}
+	if !p.IsCustom {
+		if !p.IsPublic {
+			return 0, usererr.WithMessage(usererr.CodeFeatureNotInPlan, "This package is not available to buy yet.", nil)
+		}
+		return p.MonthlyPrice, nil
+	}
+	sub, ov, err := entitlement.LoadSubscription(ctx, s.db, businessID)
+	if err != nil {
+		return 0, err
+	}
+	if sub.Plan != plan {
+		return 0, usererr.WithMessage(usererr.CodePermissionDenied,
+			"Custom packages are arranged by our sales team. Please contact us to get a quote.", nil)
+	}
+	price := entitlement.MonthlyPrice(cat, sub, ov)
+	if price <= 0 {
+		return 0, usererr.WithMessage(usererr.CodeConflict,
+			"Your custom package does not have a price yet. Please contact OgaOS support.", nil)
+	}
+	return price, nil
+}
+
+// knownPlan reports whether plan exists in the catalogue.
+func (s *Service) knownPlan(plan string) bool {
+	cat, err := entitlement.LoadCatalog(context.Background(), s.db)
+	if err != nil {
+		return false
+	}
+	_, ok := cat.Plans[plan]
+	return ok
+}
+
+// snapshotLimits keeps the legacy max_* columns in step with the catalogue
+// (they are informational; enforcement reads the catalogue).
+func (s *Service) snapshotLimits(plan string) models.PlanLimit {
+	l := models.PlanLimit{MaxStaff: -1, MaxStores: -1, MaxProducts: -1, MaxCustomers: -1}
+	cat, err := entitlement.LoadCatalog(context.Background(), s.db)
+	if err != nil {
+		return l
+	}
+	inc := cat.Plans[plan].Includes
+	get := func(key string) int {
+		if v, ok := inc[key]; ok && v != nil {
+			return *v
+		}
+		return -1
+	}
+	return models.PlanLimit{
+		MaxStaff: get(entitlement.LimitStaff), MaxStores: get(entitlement.LimitStores),
+		MaxProducts: get(entitlement.LimitProducts), MaxCustomers: get(entitlement.LimitCustomers),
 	}
 }
 
@@ -60,8 +117,9 @@ func (s *Service) FindPendingByReference(
 
 // InitiatePayment prepares a subscription payment.
 //
-// customAmount remains in the signature for compatibility with existing callers.
-// Custom plans require a quote and cannot be purchased through this method.
+// customAmount remains in the signature for compatibility and is ignored: the
+// price always comes from the server (the plans table, or the Custom package an
+// admin configured for this business).
 func (s *Service) InitiatePayment(
 	businessID uuid.UUID,
 	plan string,
@@ -69,27 +127,15 @@ func (s *Service) InitiatePayment(
 	couponCode *string,
 	customAmount *int64,
 ) (map[string]interface{}, error) {
-	if plan != models.PlanGrowth &&
-		plan != models.PlanPro &&
-		plan != models.PlanCustom {
-		return nil, errors.New(
-			"invalid plan: only growth, pro and custom are supported",
-		)
-	}
-
 	if periodMonths < 1 || periodMonths > 12 {
-		return nil, errors.New(
-			"period_months must be between 1 and 12",
-		)
+		return nil, usererr.Field("period_months", "Choose a billing period of 1 to 12 months.", nil)
 	}
 
-	if plan == models.PlanCustom {
-		return nil, errors.New(
-			"Contact support for a custom plan quote",
-		)
+	monthly, err := s.planPrice(businessID, plan)
+	if err != nil {
+		return nil, err
 	}
-
-	basePrice := getPlanPrice(plan) * int64(periodMonths)
+	basePrice := monthly * int64(periodMonths)
 	finalAmount := basePrice
 
 	var couponData map[string]interface{}
@@ -125,6 +171,12 @@ func (s *Service) InitiatePayment(
 			periodMonths,
 		)
 		if err != nil {
+			return nil, err
+		}
+
+		if err := entitlement.Audit(s.db, entitlement.Actor{Type: "business"}, &businessID, plan,
+			"coupon_activated", "Full-discount coupon", nil,
+			map[string]any{"plan": plan, "period_months": periodMonths, "current_period_end": sub.CurrentPeriodEnd}); err != nil {
 			return nil, err
 		}
 
@@ -253,6 +305,13 @@ func (s *Service) ActivateFromSuccessfulPayment(
 			return err
 		}
 
+		if err := entitlement.Audit(tx, entitlement.SystemActor, &pending.BusinessID, pending.Plan,
+			"payment_activated", "Verified payment "+reference, nil,
+			map[string]any{"plan": pending.Plan, "period_months": pending.PeriodMonths,
+				"amount": pending.FinalAmount, "current_period_end": sub.CurrentPeriodEnd}); err != nil {
+			return err
+		}
+
 		if pending.CouponCode != nil && *pending.CouponCode != "" {
 			var c models.Coupon
 
@@ -327,17 +386,11 @@ func (s *Service) Activate(
 	paystackRef string,
 	periodMonths int,
 ) (*models.Subscription, error) {
-	if plan != models.PlanFree &&
-		plan != models.PlanGrowth &&
-		plan != models.PlanPro &&
-		plan != models.PlanCustom {
+	if !s.knownPlan(plan) {
 		return nil, errors.New("invalid plan")
 	}
 
-	limits := models.PlanLimits[plan]
-	if limits.MaxStaff == 0 {
-		limits = models.PlanLimits[models.PlanPro]
-	}
+	limits := s.snapshotLimits(plan)
 
 	nowT := time.Now().UTC()
 	renewsAt := nowT.AddDate(0, periodMonths, 0)
@@ -369,6 +422,14 @@ func (s *Service) Activate(
 		return &sub, s.db.Create(&sub).Error
 	}
 
+	// Leaving a Custom package for a standard one: its per-business grants
+	// must not carry over as free extras. Suspensions stay.
+	if sub.Plan == models.PlanCustom && plan != models.PlanCustom {
+		if err := s.clearCustomGrants(businessID); err != nil {
+			return nil, err
+		}
+	}
+
 	if sub.Plan == plan &&
 		sub.IsActive() &&
 		sub.CurrentPeriodEnd != nil {
@@ -397,16 +458,22 @@ func (s *Service) Activate(
 	return s.Get(businessID)
 }
 
+// clearCustomGrants removes a Custom package's per-business grants (keeping
+// suspensions) when the business moves to a standard package.
+func (s *Service) clearCustomGrants(businessID uuid.UUID) error {
+	if err := s.db.Exec("DELETE FROM business_entitlements WHERE business_id = ? AND enabled AND NOT suspended", businessID).Error; err != nil {
+		return err
+	}
+	return s.db.Exec("UPDATE business_entitlements SET enabled = false, limit_value = NULL, monthly_price = NULL WHERE business_id = ? AND suspended", businessID).Error
+}
+
 // AdminComp grants a plan for a fixed number of days without payment.
 func (s *Service) AdminComp(
 	businessID uuid.UUID,
 	plan string,
 	durationDays int,
 ) (*models.Subscription, error) {
-	if plan != models.PlanFree &&
-		plan != models.PlanGrowth &&
-		plan != models.PlanPro &&
-		plan != models.PlanCustom {
+	if !s.knownPlan(plan) {
 		return nil, errors.New("invalid plan")
 	}
 
@@ -414,7 +481,7 @@ func (s *Service) AdminComp(
 		return nil, errors.New("duration_days must be positive")
 	}
 
-	limits := models.PlanLimits[plan]
+	limits := s.snapshotLimits(plan)
 	nowT := time.Now()
 	periodEnd := nowT.AddDate(0, 0, durationDays)
 
@@ -444,6 +511,12 @@ func (s *Service) AdminComp(
 		}
 
 		return &sub, s.db.Create(&sub).Error
+	}
+
+	if sub.Plan == models.PlanCustom && plan != models.PlanCustom {
+		if err := s.clearCustomGrants(businessID); err != nil {
+			return nil, err
+		}
 	}
 
 	updates := map[string]interface{}{
@@ -519,7 +592,7 @@ func (s *Service) Cancel(
 	}
 
 	if downgradeNow {
-		freeLimits := models.PlanLimits[models.PlanFree]
+		freeLimits := s.snapshotLimits(models.PlanFree)
 
 		return s.db.Model(&sub).Updates(map[string]interface{}{
 			"plan":          models.PlanFree,

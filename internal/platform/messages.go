@@ -13,13 +13,31 @@ import (
 )
 
 type messageRequest struct {
-	Subject      string      `json:"subject"`
-	Document     Document    `json:"document"`
-	UserIDs      []uuid.UUID `json:"user_ids"`
-	All          bool        `json:"all"`
-	Email        bool        `json:"email"`
-	Confirmation string      `json:"confirmation"`
+	Subject  string      `json:"subject"`
+	Document Document    `json:"document"`
+	UserIDs  []uuid.UUID `json:"user_ids"`
+	All      bool        `json:"all"`
+	// Channels. InApp defaults to true when omitted (older admin screens).
+	InApp        *bool  `json:"in_app"`
+	Popup        bool   `json:"popup"` // in-app message also opens as a pop-up
+	Email        bool   `json:"email"`
+	Confirmation string `json:"confirmation"`
 }
+
+func (r *messageRequest) normalise() error {
+	if r.InApp == nil {
+		t := true
+		r.InApp = &t
+	}
+	if !*r.InApp {
+		r.Popup = false
+	}
+	if !*r.InApp && !r.Email {
+		return fmt.Errorf("Choose how to send this message: in the app, by email, or both")
+	}
+	return nil
+}
+
 type recipient struct {
 	ID        uuid.UUID `json:"id"`
 	Email     string    `json:"email"`
@@ -84,6 +102,10 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			c.JSON(400, gin.H{"message": "Invalid request"})
 			return
 		}
+		if err := r.normalise(); err != nil {
+			c.JSON(400, gin.H{"message": err.Error()})
+			return
+		}
 		if _, err := Render(r.Document); err != nil {
 			c.JSON(400, gin.H{"message": err.Error()})
 			return
@@ -104,6 +126,10 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			c.JSON(400, gin.H{"message": "Subject must contain 1 to 160 bytes"})
 			return
 		}
+		if err := r.normalise(); err != nil {
+			c.JSON(400, gin.H{"message": err.Error()})
+			return
+		}
 		html, err := Render(r.Document)
 		if err != nil {
 			c.JSON(400, gin.H{"message": err.Error()})
@@ -120,12 +146,13 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			return
 		}
 		id := uuid.New()
-		err = tx.Exec("INSERT INTO platform_messages(id,admin_id,subject,document,html) VALUES(?,?,?,?::jsonb,?)", id, c.MustGet("admin_id"), r.Subject, documentJSON(r.Document), html).Error
+		err = tx.Exec("INSERT INTO platform_messages(id,admin_id,subject,document,html,in_app,popup,email,recipient_count) VALUES(?,?,?,?::jsonb,?,?,?,?,?)",
+			id, c.MustGet("admin_id"), r.Subject, documentJSON(r.Document), html, *r.InApp, r.Popup, r.Email, len(users)).Error
 		ids := make([]uuid.UUID, len(users))
 		for i, u := range users {
 			ids[i] = u.ID
 		}
-		if err == nil {
+		if err == nil && *r.InApp {
 			err = tx.Exec("INSERT INTO message_deliveries(message_id,user_id) SELECT ?,id FROM users WHERE id IN ?", id, ids).Error
 		}
 		if err == nil && r.Email {
@@ -136,14 +163,14 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			c.JSON(503, gin.H{"message": "Message could not be queued"})
 			return
 		}
-		c.JSON(201, gin.H{"data": gin.H{"id": id, "recipients": len(users), "email_queued": r.Email}})
+		c.JSON(201, gin.H{"data": gin.H{"id": id, "recipients": len(users), "in_app": *r.InApp, "popup": r.Popup, "email_queued": r.Email}})
 	})
 	admin.GET("/messages", func(c *gin.Context) {
 		if !adminAllowed(c) {
 			return
 		}
 		var rows []map[string]interface{}
-		err := db.Raw(`SELECT m.id,m.subject,m.created_at,count(d.id) recipients,count(d.read_at) read_count FROM platform_messages m LEFT JOIN message_deliveries d ON d.message_id=m.id GROUP BY m.id ORDER BY m.created_at DESC LIMIT 100`).Scan(&rows).Error
+		err := db.Raw(`SELECT m.id,m.subject,m.created_at,m.in_app,m.popup,m.email,m.recipient_count recipients,count(d.read_at) read_count FROM platform_messages m LEFT JOIN message_deliveries d ON d.message_id=m.id GROUP BY m.id ORDER BY m.created_at DESC LIMIT 100`).Scan(&rows).Error
 		if err != nil {
 			c.JSON(503, gin.H{"message": "History unavailable"})
 			return
@@ -157,9 +184,10 @@ func Register(db *gorm.DB, user, admin *gin.RouterGroup) {
 			Document  json.RawMessage `json:"document"`
 			CreatedAt string          `json:"created_at"`
 			ReadAt    *string         `json:"read_at"`
+			Popup     bool            `json:"popup"`
 		}
 		var rows []row
-		err := db.Raw(`SELECT m.id,m.subject,m.document,m.created_at::text,d.read_at::text FROM message_deliveries d JOIN platform_messages m ON m.id=d.message_id WHERE d.user_id=? ORDER BY m.created_at DESC LIMIT 100`, c.MustGet("user_id")).Scan(&rows).Error
+		err := db.Raw(`SELECT m.id,m.subject,m.document,m.created_at::text,d.read_at::text,m.popup FROM message_deliveries d JOIN platform_messages m ON m.id=d.message_id WHERE d.user_id=? ORDER BY m.created_at DESC LIMIT 100`, c.MustGet("user_id")).Scan(&rows).Error
 		if err != nil {
 			c.JSON(503, gin.H{"message": "Inbox unavailable"})
 			return

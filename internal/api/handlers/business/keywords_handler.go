@@ -16,7 +16,7 @@ import (
 func (h *Handler) GetKeywords(c *gin.Context) {
 	keywords, err := h.service.GetKeywords(shared.MustBusinessID(c))
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 
@@ -27,7 +27,7 @@ func (h *Handler) GetKeywords(c *gin.Context) {
 func (h *Handler) SetKeywords(c *gin.Context) {
 	var req svcBusiness.SetKeywordsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -54,7 +54,7 @@ func (h *Handler) GetPublicKeywords(c *gin.Context) {
 			response.NotFound(c, "business not found")
 			return
 		}
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 
@@ -71,7 +71,7 @@ func (h *Handler) SuggestPublicKeywords(c *gin.Context) {
 
 	keywords, err := h.service.SuggestKeywords(query)
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 

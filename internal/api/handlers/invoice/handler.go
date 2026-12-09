@@ -20,7 +20,7 @@ func NewHandler(s *svcInvoice.Service) *Handler { return &Handler{service: s} }
 func (h *Handler) Create(c *gin.Context) {
 	var req svcInvoice.CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
@@ -40,14 +40,14 @@ func (h *Handler) Update(c *gin.Context) {
 
 	var req svcInvoice.UpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
 	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
-			response.NotFound(c, err.Error())
+			response.NotFoundErr(c, err)
 			return
 		}
 		response.Err(c, err)
@@ -67,7 +67,7 @@ func (h *Handler) Revise(c *gin.Context) {
 	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Revise(shared.MustBusinessID(c), shared.MustUserID(c), id)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
-			response.NotFound(c, err.Error())
+			response.NotFoundErr(c, err)
 			return
 		}
 		response.Err(c, err)
@@ -89,7 +89,7 @@ func (h *Handler) List(c *gin.Context) {
 		Limit:      limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, invoices, nextCursor)
@@ -104,9 +104,9 @@ func (h *Handler) Get(c *gin.Context) {
 	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
-			response.NotFound(c, err.Error())
+			response.NotFoundErr(c, err)
 		} else {
-			response.InternalError(c, err.Error())
+			response.InternalErr(c, err)
 		}
 		return
 	}
@@ -126,7 +126,7 @@ func (h *Handler) GetPublic(c *gin.Context) {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, "invoice not found")
 		} else {
-			response.InternalError(c, err.Error())
+			response.InternalErr(c, err)
 		}
 		return
 	}
@@ -147,7 +147,7 @@ func (h *Handler) DownloadPublicPDF(c *gin.Context) {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
 			response.NotFound(c, "invoice not found")
 		} else {
-			response.InternalError(c, err.Error())
+			response.InternalErr(c, err)
 		}
 		return
 	}
@@ -167,9 +167,9 @@ func (h *Handler) DownloadProtectedPDF(c *gin.Context) {
 	pdfBytes, filename, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).BuildPDFForProtectedInvoice(shared.MustBusinessID(c), id)
 	if err != nil {
 		if errors.Is(err, svcInvoice.ErrNotFound) {
-			response.NotFound(c, err.Error())
+			response.NotFoundErr(c, err)
 		} else {
-			response.InternalError(c, err.Error())
+			response.InternalErr(c, err)
 		}
 		return
 	}
@@ -203,7 +203,7 @@ func (h *Handler) RecordPayment(c *gin.Context) {
 		Amount int64 `json:"amount" binding:"required,min=1"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	inv, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).RecordPayment(shared.MustBusinessID(c), id, shared.MustUserID(c), req.Amount)

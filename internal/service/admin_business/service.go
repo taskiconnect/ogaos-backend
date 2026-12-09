@@ -2,6 +2,7 @@
 package admin_business
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"gorm.io/gorm"
 
 	"ogaos-backend/internal/domain/models"
+	"ogaos-backend/internal/entitlement"
+	"ogaos-backend/internal/pkg/usererr"
 	svcSubscription "ogaos-backend/internal/service/subscription"
 )
 
@@ -296,22 +299,102 @@ func (s *Service) Get(businessID uuid.UUID) (*BusinessDetail, error) {
 
 // ─── Actions ──────────────────────────────────────────────────────────────────
 
-func (s *Service) SetVerified(businessID uuid.UUID, verified bool) error {
-	return s.db.Model(&models.Business{}).
-		Where("id = ?", businessID).
-		Update("is_verified", verified).Error
+// SetVerified marks a business as verified (or not). Verification is part of
+// Pro and above, so only a business whose package includes it can be verified.
+// Removing a badge is always allowed.
+func (s *Service) SetVerified(actor entitlement.Actor, businessID uuid.UUID, verified bool) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM businesses WHERE id = ? FOR UPDATE", businessID).Error; err != nil {
+			return err
+		}
+		if verified {
+			e, err := entitlement.For(context.Background(), tx, businessID)
+			if err != nil {
+				return err
+			}
+			if !e.Has(entitlement.IdentityKYC) {
+				return usererr.WithMessage(usererr.CodeFeatureNotInPlan,
+					"This business's package does not include verification. It needs Pro or Premium before it can be verified.", nil)
+			}
+		}
+		res := tx.Model(&models.Business{}).Where("id = ?", businessID).Update("is_verified", verified)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return usererr.WithMessage(usererr.CodeNotFound, "We could not find this business.", nil)
+		}
+		action := "verification_removed"
+		if verified {
+			action = "verification_granted"
+		}
+		return entitlement.Audit(tx, actor, &businessID, "", action, "Admin changed verification", nil,
+			map[string]any{"is_verified": verified})
+	})
 }
 
-func (s *Service) CompSubscription(businessID uuid.UUID, plan string, durationDays int) (*models.Subscription, error) {
-	return s.subSvc.AdminComp(businessID, plan, durationDays)
+// The subscription actions below run with their audit entry in one
+// transaction, locking the business so two admins cannot race.
+
+func (s *Service) CompSubscription(actor entitlement.Actor, businessID uuid.UUID, plan string, durationDays int, reason string) (*models.Subscription, error) {
+	var out *models.Subscription
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM businesses WHERE id = ? FOR UPDATE", businessID).Error; err != nil {
+			return err
+		}
+		before, _ := s.subSvc.WithDB(tx).Get(businessID)
+		sub, err := s.subSvc.WithDB(tx).AdminComp(businessID, plan, durationDays)
+		if err != nil {
+			return err
+		}
+		out = sub
+		return entitlement.Audit(tx, actor, &businessID, plan, "admin_comp", reasonOr(reason), before,
+			map[string]any{"plan": plan, "duration_days": durationDays, "current_period_end": sub.CurrentPeriodEnd})
+	})
+	return out, err
 }
 
-func (s *Service) ExtendSubscription(businessID uuid.UUID, days int) (*models.Subscription, error) {
-	return s.subSvc.AdminExtend(businessID, days)
+func (s *Service) ExtendSubscription(actor entitlement.Actor, businessID uuid.UUID, days int, reason string) (*models.Subscription, error) {
+	var out *models.Subscription
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM businesses WHERE id = ? FOR UPDATE", businessID).Error; err != nil {
+			return err
+		}
+		before, _ := s.subSvc.WithDB(tx).Get(businessID)
+		sub, err := s.subSvc.WithDB(tx).AdminExtend(businessID, days)
+		if err != nil {
+			return err
+		}
+		out = sub
+		return entitlement.Audit(tx, actor, &businessID, sub.Plan, "admin_extend", reasonOr(reason), before,
+			map[string]any{"days": days, "current_period_end": sub.CurrentPeriodEnd})
+	})
+	return out, err
 }
 
-func (s *Service) CancelSubscription(businessID uuid.UUID) error {
-	return s.subSvc.Cancel(businessID, false)
+func (s *Service) CancelSubscription(actor entitlement.Actor, businessID uuid.UUID, reason string) error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT id FROM businesses WHERE id = ? FOR UPDATE", businessID).Error; err != nil {
+			return err
+		}
+		before, _ := s.subSvc.WithDB(tx).Get(businessID)
+		if err := s.subSvc.WithDB(tx).Cancel(businessID, false); err != nil {
+			return err
+		}
+		plan := ""
+		if before != nil {
+			plan = before.Plan
+		}
+		return entitlement.Audit(tx, actor, &businessID, plan, "admin_cancel", reasonOr(reason), before,
+			map[string]any{"status": "cancelled"})
+	})
+}
+
+func reasonOr(r string) string {
+	if strings.TrimSpace(r) == "" {
+		return "No reason given"
+	}
+	return strings.TrimSpace(r)
 }
 
 // ─── Cursor helpers ───────────────────────────────────────────────────────────

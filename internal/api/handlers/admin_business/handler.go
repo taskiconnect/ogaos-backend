@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"ogaos-backend/internal/api/response"
+	"ogaos-backend/internal/entitlement"
 	svc "ogaos-backend/internal/service/admin_business"
 )
 
@@ -55,7 +56,7 @@ func (h *Handler) Get(c *gin.Context) {
 	}
 	detail, err := h.service.Get(id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, detail)
@@ -73,14 +74,18 @@ func (h *Handler) SetVerified(c *gin.Context) {
 		IsVerified bool `json:"is_verified"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
-	if err := h.service.SetVerified(id, req.IsVerified); err != nil {
-		response.InternalError(c, err.Error())
+	if err := h.service.SetVerified(adminActor(c), id, req.IsVerified); err != nil {
+		response.Err(c, err)
 		return
 	}
-	response.Message(c, "business verification status updated")
+	if req.IsVerified {
+		response.Message(c, "Business verified successfully.")
+		return
+	}
+	response.Message(c, "Verification removed successfully.")
 }
 
 // POST /admin/businesses/:id/subscription/comp
@@ -94,12 +99,13 @@ func (h *Handler) CompSubscription(c *gin.Context) {
 	var req struct {
 		Plan         string `json:"plan" binding:"required"`
 		DurationDays int    `json:"duration_days" binding:"required"`
+		Reason       string `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
-	sub, err := h.service.CompSubscription(id, req.Plan, req.DurationDays)
+	sub, err := h.service.CompSubscription(adminActor(c), id, req.Plan, req.DurationDays, req.Reason)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -116,13 +122,14 @@ func (h *Handler) ExtendSubscription(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Days int `json:"days" binding:"required"`
+		Days   int    `json:"days" binding:"required"`
+		Reason string `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
-	sub, err := h.service.ExtendSubscription(id, req.Days)
+	sub, err := h.service.ExtendSubscription(adminActor(c), id, req.Days, req.Reason)
 	if err != nil {
 		response.Err(c, err)
 		return
@@ -137,9 +144,23 @@ func (h *Handler) CancelSubscription(c *gin.Context) {
 		response.BadRequest(c, "invalid business id")
 		return
 	}
-	if err := h.service.CancelSubscription(id); err != nil {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = c.ShouldBindJSON(&req) // reason is optional; an empty body is fine
+	if err := h.service.CancelSubscription(adminActor(c), id, req.Reason); err != nil {
 		response.Err(c, err)
 		return
 	}
 	response.Message(c, "subscription cancelled")
+}
+
+// adminActor identifies the signed-in platform admin for the audit log.
+func adminActor(c *gin.Context) entitlement.Actor {
+	if id, ok := c.Get("admin_id"); ok {
+		if uid, ok := id.(uuid.UUID); ok {
+			return entitlement.AdminActor(uid)
+		}
+	}
+	return entitlement.Actor{Type: "admin"}
 }

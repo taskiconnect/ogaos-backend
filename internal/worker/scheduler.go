@@ -1,8 +1,11 @@
 package worker
 
 import (
+	"context"
 	"log"
+	"ogaos-backend/internal/fees"
 	"ogaos-backend/internal/platform"
+	"ogaos-backend/internal/reports"
 	"os"
 	"time"
 
@@ -38,6 +41,24 @@ func (s *Scheduler) Start(done <-chan struct{}) {
 	go s.loop("PAYOUT", 10*time.Minute, s.payout.Run, done)
 	go s.dailyAtMidnight("SUBSCRIPTION", s.subscription.RunExpiry, done)
 	go s.dailyAtMidnight("OVERDUE", s.overdue.Run, done)
+	// Monthly customer fees: create the month's bills and send reminders at
+	// 00:00 Lagos. Also run once at start-up to catch up after downtime;
+	// both steps are idempotent.
+	runFees := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
+		fees.RunDaily(ctx, s.subscription.db, time.Now())
+	}
+	go runFees()
+	go s.dailyAtMidnight("FEES", runFees, done)
+	// Weekly summaries publish on Saturdays at 23:55 and monthly ones on the
+	// last day of the month at 23:55 (Africa/Lagos). Checking every 5 minutes
+	// also catches up after downtime; idle checks are a single small query.
+	go s.loop("REPORTS", 5*time.Minute, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		reports.RunDue(ctx, s.subscription.db, time.Now())
+	}, done)
 	// ASSESSMENT: disabled — feature not implemented yet, don't hit the DB for it.
 	// go s.loop("ASSESSMENT", 1*time.Hour, s.assessment.Run, done)
 }

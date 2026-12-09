@@ -26,7 +26,7 @@ func NewHandler(service *svcBusiness.Service, upload *svcUpload.Service) *Handle
 func (h *Handler) Get(c *gin.Context) {
 	b, err := h.service.Get(shared.MustBusinessID(c))
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, b)
@@ -36,7 +36,7 @@ func (h *Handler) Get(c *gin.Context) {
 func (h *Handler) Update(c *gin.Context) {
 	var req svcBusiness.UpdateBusinessRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	b, err := h.service.Update(shared.MustBusinessID(c), req)
@@ -63,11 +63,11 @@ func (h *Handler) UploadLogo(c *gin.Context) {
 	}
 	result, err := h.upload.UploadLogo(businessID, data, header.Filename)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	if err := h.service.UpdateLogo(businessID, result.URL); err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.OK(c, gin.H{"logo_url": result.URL})
@@ -79,11 +79,11 @@ func (h *Handler) SetVisibility(c *gin.Context) {
 		IsPublic bool `json:"is_public"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	if err := h.service.SetProfilePublic(shared.MustBusinessID(c), req.IsPublic); err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.Message(c, "visibility updated")
@@ -105,7 +105,7 @@ func (h *Handler) AddGalleryImage(c *gin.Context) {
 	}
 	result, err := h.upload.UploadBusinessGalleryImage(businessID, data, header.Filename)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	b, err := h.service.AddGalleryImage(businessID, result.URL)
@@ -138,7 +138,7 @@ func (h *Handler) SetStorefrontVideo(c *gin.Context) {
 		VideoURL string `json:"video_url"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	b, err := h.service.SetStorefrontVideo(shared.MustBusinessID(c), req.VideoURL)
@@ -153,7 +153,7 @@ func (h *Handler) SetStorefrontVideo(c *gin.Context) {
 func (h *Handler) GetPublicProfile(c *gin.Context) {
 	b, err := h.service.GetPublicProfile(c.Param("slug"))
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, b)

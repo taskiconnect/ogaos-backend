@@ -18,7 +18,7 @@ func NewHandler(s *svcDebt.Service) *Handler { return &Handler{service: s} }
 func (h *Handler) Create(c *gin.Context) {
 	var req svcDebt.CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	d, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), shared.MustUserID(c), req)
@@ -41,7 +41,7 @@ func (h *Handler) List(c *gin.Context) {
 		Limit:      limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, debts, nextCursor)
@@ -55,7 +55,7 @@ func (h *Handler) Get(c *gin.Context) {
 	}
 	d, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, d)
@@ -69,7 +69,7 @@ func (h *Handler) RecordPayment(c *gin.Context) {
 	}
 	var req svcDebt.RecordPaymentRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	d, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).RecordPayment(shared.MustBusinessID(c), id, shared.MustUserID(c), req)

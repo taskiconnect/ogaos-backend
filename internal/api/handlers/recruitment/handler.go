@@ -26,7 +26,7 @@ func NewHandler(s *svcRecruitment.Service, u *svcUpload.Service) *Handler {
 func (h *Handler) CreateJob(c *gin.Context) {
 	var req svcRecruitment.CreateJobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	job, err := h.service.CreateJob(shared.MustBusinessID(c), shared.MustUserID(c), req)
@@ -47,7 +47,7 @@ func (h *Handler) ListJobs(c *gin.Context) {
 		Limit:  limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, jobs, nextCursor)
@@ -73,7 +73,7 @@ func (h *Handler) ListPublicJobs(c *gin.Context) {
 		Limit:    limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 
@@ -88,7 +88,7 @@ func (h *Handler) GetJob(c *gin.Context) {
 	}
 	job, err := h.service.GetJob(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, job)
@@ -111,7 +111,7 @@ func (h *Handler) CloseJob(c *gin.Context) {
 func (h *Handler) GetPublicJob(c *gin.Context) {
 	job, err := h.service.GetPublicJob(c.Param("slug"))
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, job)
@@ -140,7 +140,7 @@ func (h *Handler) Apply(c *gin.Context) {
 			if result, err := h.upload.UploadCV(jobID, data, header.Filename); err == nil {
 				cvURL = &result.URL
 			} else {
-				response.BadRequest(c, err.Error())
+				response.BadRequestErr(c, err)
 				return
 			}
 		}
@@ -167,7 +167,7 @@ func (h *Handler) ListApplications(c *gin.Context) {
 		Limit:        limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, apps, nextCursor)
@@ -181,7 +181,7 @@ func (h *Handler) ReviewApplication(c *gin.Context) {
 	}
 	var req svcRecruitment.ReviewRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	app, err := h.service.ReviewApplication(shared.MustBusinessID(c), id, req)
@@ -202,7 +202,7 @@ func (h *Handler) SubmitAssessment(c *gin.Context) {
 		Score int `json:"score" binding:"required,min=0,max=100"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	if err := h.service.SubmitAssessment(appID, req.Score); err != nil {

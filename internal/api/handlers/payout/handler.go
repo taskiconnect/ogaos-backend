@@ -29,7 +29,7 @@ func (h *Handler) ListBanks(c *gin.Context) {
 func (h *Handler) ResolveAccount(c *gin.Context) {
 	var req svcPayout.ResolveAccountRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -45,7 +45,7 @@ func (h *Handler) ResolveAccount(c *gin.Context) {
 func (h *Handler) StartVerification(c *gin.Context) {
 	var req svcPayout.StartVerificationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -63,7 +63,7 @@ func (h *Handler) ResendVerification(c *gin.Context) {
 		VerificationID string `json:"verification_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -88,7 +88,7 @@ func (h *Handler) ConfirmVerification(c *gin.Context) {
 		OTP            string `json:"otp"`
 	}
 	if err := c.ShouldBindJSON(&raw); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 

@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"errors"
 	"net/http"
 	"ogaos-backend/internal/pkg/requestdb"
 
@@ -9,6 +10,7 @@ import (
 	"ogaos-backend/internal/api/handlers/shared"
 	"ogaos-backend/internal/api/response"
 	pkgPaystack "ogaos-backend/internal/external/paystack"
+	"ogaos-backend/internal/pkg/usererr"
 	"ogaos-backend/internal/service/coupon"
 	"ogaos-backend/internal/service/subscription"
 )
@@ -47,13 +49,13 @@ func (h *Handler) ValidateCoupon(c *gin.Context) {
 		OriginalAmount int64  `json:"original_amount" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
 	data, err := h.couponService.ValidateForPlan(req.CouponCode, req.Plan, req.OriginalAmount)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		response.BadRequestErr(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
@@ -63,8 +65,6 @@ func (h *Handler) Initiate(c *gin.Context) {
 	businessID := shared.MustBusinessID(c)
 	email := c.MustGet("email").(string)
 
-	isPlatform, _ := c.Get("is_platform")
-
 	var req struct {
 		Plan         string  `json:"plan" binding:"required"`
 		PeriodMonths int     `json:"period_months" binding:"required,min=1,max=12"`
@@ -72,14 +72,12 @@ func (h *Handler) Initiate(c *gin.Context) {
 		CustomAmount *int64  `json:"custom_amount"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
-	if req.Plan == "custom" && isPlatform != true {
-		response.BadRequest(c, "custom plans can only be created by the sales team. Please contact sales.")
-		return
-	}
+	// Custom packages can be paid for here once an admin has configured one for
+	// this business; the service checks that and takes the price from the server.
 
 	data, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).InitiatePayment(
 		businessID,
@@ -89,7 +87,7 @@ func (h *Handler) Initiate(c *gin.Context) {
 		req.CustomAmount,
 	)
 	if err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -113,7 +111,10 @@ func (h *Handler) Initiate(c *gin.Context) {
 
 	paystackResp, err := h.paystackClient.InitializeTransaction(initReq)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "Failed to initialize payment with Paystack"})
+		// Nothing was charged: initialising only creates a checkout page.
+		e := usererr.Provider("paystack", err)
+		e.Message = "We could not start your payment right now. Please try again shortly."
+		response.Err(c, e)
 		return
 	}
 
@@ -121,7 +122,7 @@ func (h *Handler) Initiate(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
-		"message": "Redirect customer to Paystack to complete payment",
+		"message": "Continue to the secure payment page to complete your payment.",
 		"data":    data,
 	})
 }
@@ -137,7 +138,7 @@ func (h *Handler) Verify(c *gin.Context) {
 		Reference string `json:"reference" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 
@@ -145,35 +146,55 @@ func (h *Handler) Verify(c *gin.Context) {
 	//    This prevents one user activating another's subscription.
 	pending, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).FindPendingByReference(req.Reference)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "payment reference not found"})
+		response.Err(c, usererr.WithMessage(usererr.CodeNotFound,
+			"We could not find this payment. Please contact support with your payment reference.", err))
 		return
 	}
 	if pending.BusinessID != businessID {
-		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "reference does not belong to your account"})
+		response.Err(c, usererr.WithMessage(usererr.CodePermissionDenied,
+			"This payment does not belong to your account.", nil))
 		return
 	}
 
 	// 2. Ask Paystack whether the charge actually succeeded.
+	//    Never report "failed" unless Paystack says so: an unreachable provider
+	//    or an in-flight charge means the outcome is still unknown.
 	txn, err := h.paystackClient.VerifyTransaction(req.Reference)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "could not reach Paystack to verify payment"})
+		e := usererr.New(usererr.CodePaymentPending, err)
+		e.Provider = "paystack"
+		e.Retryable = true
+		response.Err(c, e)
 		return
 	}
 	if txn.Data.Status != "success" {
-		c.JSON(http.StatusPaymentRequired, gin.H{
-			"success": false,
-			"message": "payment has not been completed yet",
-			"status":  txn.Data.Status,
-		})
+		response.Err(c, paymentStatusError(txn.Data.Status))
 		return
 	}
 
 	// 3. Activate the subscription. Safe to call even if webhook already did it.
+	//    The money is confirmed at this point, so a failure here must not read
+	//    as a failed payment: the webhook or a retry will finish activation.
 	sub, err := h.subscriptionService.WithDB(requestdb.Get(c, h.subscriptionService.Database())).ActivateFromSuccessfulPayment(req.Reference)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": err.Error()})
+		response.Err(c, usererr.New(usererr.CodePaymentReceived, err).WithDetail("subscription activation after confirmed payment"))
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": sub})
+}
+
+// paymentStatusError maps a Paystack transaction status to what the user is
+// told. Only statuses that are final failures say "failed".
+func paymentStatusError(status string) *usererr.Error {
+	cause := errors.New("paystack transaction status: " + status)
+	switch status {
+	case "failed", "reversed":
+		return usererr.New(usererr.CodePaymentFailed, cause)
+	case "abandoned":
+		return usererr.WithMessage(usererr.CodePaymentFailed,
+			"Your payment was not completed. Please try again.", cause)
+	default: // ongoing, pending, processing, queued, or anything new
+		return usererr.New(usererr.CodePaymentPending, cause)
+	}
 }

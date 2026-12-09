@@ -13,7 +13,7 @@ import (
 func (h *Handler) ListStaff(c *gin.Context) {
 	staff, err := h.service.ListStaff(shared.MustBusinessID(c))
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.OK(c, staff)

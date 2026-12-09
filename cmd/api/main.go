@@ -37,6 +37,7 @@ import (
 	"ogaos-backend/internal/api/routes"
 	"ogaos-backend/internal/config"
 	"ogaos-backend/internal/db"
+	apperr "ogaos-backend/internal/pkg/errors"
 
 	pkgImageKit "ogaos-backend/internal/external/imagekit"
 	pkgPaystack "ogaos-backend/internal/external/paystack"
@@ -207,12 +208,13 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
-	r := gin.New()
-	r.Use(gin.Recovery())
+	// Binding errors report JSON field names so the frontend can highlight them.
+	apperr.SetupValidator()
 
-	if !isProd {
-		r.Use(gin.Logger())
-	}
+	r := gin.New()
+	// Last-resort safety net only. Request IDs, structured access logs, panic
+	// recovery and safe error responses are registered in routes.SetupAuthRoutes.
+	r.Use(gin.Recovery())
 
 	if len(cfg.TrustedProxies) > 0 {
 		if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {

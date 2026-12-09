@@ -10,26 +10,32 @@ import (
 
 	handlerAdminAuth "ogaos-backend/internal/api/handlers/admin_auth"
 	handlerAdminBusiness "ogaos-backend/internal/api/handlers/admin_business"
+	handlerAttendance "ogaos-backend/internal/api/handlers/attendance"
 	handlerAuth "ogaos-backend/internal/api/handlers/auth"
 	handlerBusiness "ogaos-backend/internal/api/handlers/business"
 	handlerCoupon "ogaos-backend/internal/api/handlers/coupon"
 	handlerCustomer "ogaos-backend/internal/api/handlers/customer"
 	handlerDebt "ogaos-backend/internal/api/handlers/debt"
 	handlerDigital "ogaos-backend/internal/api/handlers/digital"
+	handlerEntitlement "ogaos-backend/internal/api/handlers/entitlement"
 	handlerExpense "ogaos-backend/internal/api/handlers/expense"
+	handlerFees "ogaos-backend/internal/api/handlers/fees"
 	handlerHealth "ogaos-backend/internal/api/handlers/health"
 	handlerInvoice "ogaos-backend/internal/api/handlers/invoice"
 	handlerLocation "ogaos-backend/internal/api/handlers/location"
 	handlerPayout "ogaos-backend/internal/api/handlers/payout"
 	handlerProduct "ogaos-backend/internal/api/handlers/product"
 	handlerPublic "ogaos-backend/internal/api/handlers/public"
+	handlerQuickSale "ogaos-backend/internal/api/handlers/quicksale"
 	handlerRecruitment "ogaos-backend/internal/api/handlers/recruitment"
+	handlerReports "ogaos-backend/internal/api/handlers/reports"
 	handlerSale "ogaos-backend/internal/api/handlers/sale"
 	handlerStore "ogaos-backend/internal/api/handlers/store"
 	handlerSubscription "ogaos-backend/internal/api/handlers/subscription"
 	handlerWebhook "ogaos-backend/internal/api/handlers/webhook"
 	"ogaos-backend/internal/api/middleware"
 	"ogaos-backend/internal/config"
+	"ogaos-backend/internal/entitlement"
 )
 
 func SetupAuthRoutes(
@@ -62,7 +68,16 @@ func SetupAuthRoutes(
 	adminSecret := []byte(cfg.AdminJWTSecret)
 
 	_ = r.SetTrustedProxies(nil)
-	r.Use(middleware.CORSMiddleware(cfg.AllowedOrigins), middleware.RequestSafety(db))
+	// Order matters: correlation ID first, then the response standards
+	// (panic recovery, safe error envelopes, success messages), then logging.
+	r.Use(
+		middleware.RequestID(),
+		middleware.ResponseStandards(),
+		middleware.AccessLog(),
+		middleware.CORSMiddleware(cfg.AllowedOrigins),
+		middleware.RequestSafety(db),
+	)
+	r.NoRoute(middleware.NoRoute)
 	r.GET("/health", healthHandler.Check)
 
 	webhooks := r.Group("/webhooks")
@@ -110,8 +125,12 @@ func SetupAuthRoutes(
 		locGroup.GET("/lgas", locationHandler.GetLGAs)
 	}
 
+	// Packages, features and per-business access (Phase 4).
+	entitlementHandler := handlerEntitlement.NewHandler(db)
+
 	public := v1.Group("/public")
 	{
+		public.GET("/plans", entitlementHandler.PublicPlans)
 		public.GET("/business/search", publicHandler.SearchBusinesses)
 
 		public.GET("/business/:slug", businessHandler.GetPublicProfile)
@@ -224,6 +243,8 @@ func SetupAuthRoutes(
 			saleHandler.Create,
 		)
 		sales.GET("", middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff), saleHandler.List)
+		// Shortcuts for the quick "Sell" screen (top products, recent customers).
+		sales.GET("/shortcuts", middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff), handlerQuickSale.NewHandler(db).Shortcuts)
 		sales.GET("/:id", middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff), saleHandler.Get)
 		sales.POST("/:id/receipt", middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff), saleHandler.GenerateReceipt)
 		sales.POST("/:id/payment", middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff), saleHandler.RecordPayment)
@@ -312,9 +333,62 @@ func SetupAuthRoutes(
 	subs := protected.Group("/subscriptions")
 	{
 		subs.GET("/me", subscriptionHandler.Get)
+		subs.GET("/entitlements", entitlementHandler.Mine)
 		subs.POST("/validate-coupon", subscriptionHandler.ValidateCoupon)
 		subs.POST("/initiate", subscriptionHandler.Initiate)
 		subs.POST("/verify", subscriptionHandler.Verify)
+	}
+
+	// Weekly and monthly business summaries: owner only (they show the
+	// business's finances), on every package that includes them.
+	reportsHandler := handlerReports.NewHandler(db)
+	reportsGroup := protected.Group("/reports",
+		middleware.RequireRole(middleware.RoleOwner),
+		middleware.RequireFeature(db, entitlement.BusinessReports))
+	{
+		reportsGroup.GET("", reportsHandler.List)
+		reportsGroup.GET("/latest-unseen", reportsHandler.LatestUnseen)
+		reportsGroup.GET("/:id", reportsHandler.Get)
+		reportsGroup.POST("/:id/seen", reportsHandler.MarkSeen)
+	}
+
+	// Staff attendance. Everyone checks themselves in and out; only the owner
+	// sees the whole team, sets working hours and corrects records.
+	attendanceHandler := handlerAttendance.NewHandler(db)
+	ownerOnly := middleware.RequireRole(middleware.RoleOwner)
+	attendanceGroup := protected.Group("/attendance",
+		middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff),
+		middleware.RequireFeature(db, entitlement.Attendance))
+	{
+		attendanceGroup.GET("/today", attendanceHandler.Today)
+		attendanceGroup.POST("/check-in", attendanceHandler.CheckIn)
+		attendanceGroup.POST("/check-out", attendanceHandler.CheckOut)
+		attendanceGroup.GET("/records", attendanceHandler.List)
+		attendanceGroup.GET("/settings", attendanceHandler.GetSettings)
+		attendanceGroup.PUT("/settings", ownerOnly, attendanceHandler.PutSettings)
+		attendanceGroup.GET("/summary", ownerOnly, attendanceHandler.Summary)
+		attendanceGroup.POST("/records", ownerOnly, attendanceHandler.Create)
+		attendanceGroup.PATCH("/records/:id", ownerOnly, attendanceHandler.Amend)
+		attendanceGroup.GET("/records/:id/amendments", ownerOnly, attendanceHandler.Amendments)
+	}
+
+	// Monthly customer fees: agreements, one bill per month, payments and
+	// reminders. Owner and staff can record payments; only the owner sets up,
+	// changes or cancels agreements and reverses payments.
+	feesHandler := handlerFees.NewHandler(db)
+	feesGroup := protected.Group("/fees",
+		middleware.RequireRole(middleware.RoleOwner, middleware.RoleStaff),
+		middleware.RequireFeature(db, entitlement.RecurringFees))
+	{
+		feesGroup.GET("/agreements", feesHandler.ListAgreements)
+		feesGroup.POST("/agreements", ownerOnly, feesHandler.CreateAgreement)
+		feesGroup.GET("/agreements/:id", feesHandler.GetAgreement)
+		feesGroup.PATCH("/agreements/:id", ownerOnly, feesHandler.UpdateAgreement)
+		feesGroup.GET("/bills", feesHandler.ListBills)
+		feesGroup.GET("/bills/:id", feesHandler.GetBill)
+		feesGroup.POST("/bills/:id/payments", feesHandler.RecordPayment)
+		feesGroup.POST("/payments/:id/reverse", ownerOnly, feesHandler.ReversePayment)
+		feesGroup.GET("/summary", feesHandler.Summary)
 	}
 
 	adminAuthGroup := v1.Group("/admin/auth")
@@ -342,6 +416,12 @@ func SetupAuthRoutes(
 	platform.Register(db, protected, admin)
 	{
 		admin.GET("/me", adminAuthHandler.WhoAmI)
+		// Recent failures, recurring problems and third-party outages for this
+		// API instance. Codes, routes and request IDs only; no customer data.
+		admin.GET("/system/errors",
+			middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin),
+			middleware.ErrorReport,
+		)
 		admin.GET("/dashboard", func(c *gin.Context) {
 			c.JSON(200, gin.H{"success": true, "message": "welcome to the admin dashboard"})
 		})
@@ -389,6 +469,18 @@ func SetupAuthRoutes(
 			settings.PATCH("", placeholderOK)
 		}
 
+		// Package and feature configuration. Changes are super-admin only and
+		// recorded in the subscription change history.
+		catalog := admin.Group("/catalog")
+		{
+			readers := middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleSupport, middleware.AdminRoleFinance)
+			catalog.GET("", readers, entitlementHandler.Catalog)
+			catalog.GET("/history", readers, entitlementHandler.CatalogHistory)
+			catalog.PATCH("/features/:key", middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin), entitlementHandler.UpdateFeature)
+			catalog.PATCH("/plans/:code", middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin), entitlementHandler.UpdatePlan)
+			catalog.PUT("/plans/:code/entitlements", middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin), entitlementHandler.SetPlanEntitlements)
+		}
+
 		coupons := admin.Group("/coupons")
 		{
 			coupons.POST("",
@@ -415,6 +507,19 @@ func SetupAuthRoutes(
 
 		businesses := admin.Group("/businesses")
 		{
+			businesses.GET("/:id/entitlements",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleSupport, middleware.AdminRoleFinance),
+				entitlementHandler.Business)
+			businesses.GET("/:id/subscription-history",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleSupport, middleware.AdminRoleFinance),
+				entitlementHandler.BusinessHistory)
+			businesses.PUT("/:id/custom-subscription",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin, middleware.AdminRoleFinance),
+				entitlementHandler.ConfigureCustom)
+			businesses.PATCH("/:id/features/:key",
+				middleware.RequireAdminRole(middleware.AdminRoleSuperAdmin),
+				entitlementHandler.SetFeatureState)
+
 			businesses.GET("",
 				middleware.RequireAdminRole(
 					middleware.AdminRoleSuperAdmin,

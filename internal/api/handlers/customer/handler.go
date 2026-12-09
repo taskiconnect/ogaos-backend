@@ -18,7 +18,7 @@ func NewHandler(s *svcCustomer.Service) *Handler { return &Handler{service: s} }
 func (h *Handler) Create(c *gin.Context) {
 	var req svcCustomer.CreateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	customer, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Create(shared.MustBusinessID(c), req)
@@ -38,7 +38,7 @@ func (h *Handler) List(c *gin.Context) {
 		Limit:  limit,
 	})
 	if err != nil {
-		response.InternalError(c, err.Error())
+		response.InternalErr(c, err)
 		return
 	}
 	response.CursorList(c, customers, nextCursor)
@@ -52,7 +52,7 @@ func (h *Handler) Get(c *gin.Context) {
 	}
 	customer, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Get(shared.MustBusinessID(c), id)
 	if err != nil {
-		response.NotFound(c, err.Error())
+		response.NotFoundErr(c, err)
 		return
 	}
 	response.OK(c, customer)
@@ -66,7 +66,7 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 	var req svcCustomer.UpdateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		response.BadRequestErr(c, err)
 		return
 	}
 	customer, err := h.service.WithDB(requestdb.Get(c, h.service.Database())).Update(shared.MustBusinessID(c), id, req)
